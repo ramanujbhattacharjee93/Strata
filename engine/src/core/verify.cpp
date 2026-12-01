@@ -787,6 +787,7 @@ Verifier::~Verifier() {
         for (auto& e : row)
             if (e) cudaGraphExecDestroy(e);
     if (commit_exec_) cudaGraphExecDestroy(commit_exec_);
+    (void) destroy_solo_sets(true);   // STRATA_SLOT_POOL: the other sessions' solo graphs
     for (auto& kv : exec_bm_)
         if (kv.second) cudaGraphExecDestroy(kv.second);
     for (auto& kv : commit_bm_)
@@ -4320,6 +4321,7 @@ void Verifier::megakernel_off() {
     for (auto& row : exec_nr_)
         for (auto& e : row)
             if (e != nullptr) { (void) cudaGraphExecDestroy(e); e = nullptr; }
+    (void) destroy_solo_sets(false);   // STRATA_SLOT_POOL: the other sessions' windows recapture too
 }
 
 // set_pcie_balance: each stamped step's times into the model's fits (PcieModel::sample), solved once a window.
@@ -4672,6 +4674,57 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
                                                      "per row" : "");
     }
     return true;
+}
+
+bool Verifier::bind_session(SessionState& s, std::string& err) {
+    if (&s == ss_) return true;
+#if defined(STRATA_GPU_METAL)
+    err = "verify: bind_session: not on Metal";
+    return false;
+#endif
+    if (ss_ == nullptr || g_ == nullptr) { err = "verify: bind_session before init"; return false; }
+    if (s.layer_lo != ss_->layer_lo || s.layer_hi != ss_->layer_hi || s.max_cells != ss_->max_cells ||
+        s.gdn_ord0 != ss_->gdn_ord0 || s.qsa_ord0 != ss_->qsa_ord0 || s.k != ss_->k) {
+        err = "verify: bind_session: the session is not carved like the stage's own (layer range, context)";
+        return false;
+    }
+    if (prelaunched_ != 0) { err = "verify: bind_session: a prelaunched window is pending"; return false; }
+    if (!wait_commit(err)) return false;
+    const OnDevice on_device(device_);
+    if (cudaStreamSynchronize(cs_) != cudaSuccess) {
+        err = std::string("verify: bind_session: ") + cudaGetErrorString(cudaGetLastError());
+        return false;
+    }
+    SoloGraphs& out = solo_sets_[ss_];
+    std::memcpy(out.exec, exec_, sizeof exec_);
+    std::memcpy(out.exec_nr, exec_nr_, sizeof exec_nr_);
+    std::memcpy(out.launched, launched_, sizeof launched_);
+    std::memcpy(out.launched_nr, launched_nr_, sizeof launched_nr_);
+    out.commit = commit_exec_;
+    SoloGraphs& in = solo_sets_[&s];
+    std::memcpy(exec_, in.exec, sizeof exec_);
+    std::memcpy(exec_nr_, in.exec_nr, sizeof exec_nr_);
+    std::memcpy(launched_, in.launched, sizeof launched_);
+    std::memcpy(launched_nr_, in.launched_nr, sizeof launched_nr_);
+    commit_exec_ = in.commit;
+    in = SoloGraphs{};   // held in the members now (they are destroyed from there)
+    ss_ = &s;
+    return true;
+}
+
+int Verifier::destroy_solo_sets(bool commits) {
+    int n = 0;
+    for (auto& [who, set] : solo_sets_) {
+        if (who == ss_) continue;   // (the bound set is in the members)
+        for (auto* a : {&set.exec, &set.exec_nr})
+            for (auto& row : *a)
+                for (auto& e : row)
+                    if (e != nullptr) { (void) cudaGraphExecDestroy(e); e = nullptr; ++n; }
+        std::memset(set.launched, 0, sizeof set.launched);
+        std::memset(set.launched_nr, 0, sizeof set.launched_nr);
+        if (commits && set.commit != nullptr) { (void) cudaGraphExecDestroy(set.commit); set.commit = nullptr; }
+    }
+    return n;
 }
 
 bool Verifier::capture_batch(const int* rows, int S, int hbase, std::string& err) {
@@ -5094,6 +5147,7 @@ bool Verifier::drop_window_graphs(int& dropped, std::string& err) {
                 }
             launched_[s][t] = launched_nr_[s][t] = false;   // the next graph of that size is a cold first launch again
         }
+    dropped += destroy_solo_sets(false);   // STRATA_SLOT_POOL: the sessions not bound now
     return true;
 }
 
