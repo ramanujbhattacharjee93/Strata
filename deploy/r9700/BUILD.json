@@ -1,0 +1,19 @@
+{
+ "engine": "upstream strata (Linux Qwen engine 0.1.70, release v0.2.23) + R9700 production patches",
+ "branch": "r9700-upstream-0.1.69",
+ "base": "4560d03 (v0.2.23)",
+ "backend": "hip",
+ "archs": [
+  "gfx1201"
+ ],
+ "rocm": "/opt/rocm/core-10.1",
+ "build": "cmake -S engine -B build-r9700 -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF -DSTRATA_ENABLE_SYCL=OFF -DCMAKE_HIP_ARCHITECTURES=gfx1201 -DGPU_TARGETS=gfx1201 -DSTRATA_BUILD_TESTS=OFF && cmake --build build-r9700 --target strata",
+ "binary": "bin/strata",
+ "binary_sha256": "f6d191094ad54bbc5c9790d3b128ded0307e9cf02efd384728e69c0bb1e721bc",
+ "local_patches": [
+  "slot-pool (STRATA_SLOT_POOL)",
+  "conversation-disk (+ checkpoint release at park, streamed read-back)",
+  "STRATA_HC_Q8=2 alias",
+  "decode fusions STRATA_FZ_PAIR/ROUTE/NOPCIE"
+ ]
+}
