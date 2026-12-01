@@ -184,6 +184,17 @@ struct SessionKvSource {
     std::function<bool(size_t part, size_t offset, void* dst, size_t n)> read;
     std::function<std::string()> error;
 };
+// The other way: one K/V layer's destination for session_file_read_kv.  The header and part sizes it takes (a file
+// with others is refused before any of its bytes is written), `write(part, offset, src, n)` puts bytes
+// [offset, offset+n) of part 0..4 where the layer lives, `finish()` once every part is written (the residency refresh).
+struct SessionKvSink {
+    int format = 0;
+    int64_t cells = 0, heads = 0, head_dim = 0, page_size = 0, pooled_rows = 0, idx_dim = 0;
+    std::array<size_t, 5> sizes{};
+    std::function<bool(size_t part, size_t offset, const void* src, size_t n)> write;
+    std::function<bool()> finish;
+    std::function<std::string()> error;
+};
 // `meta` carries everything but the K/V (meta.kv must be empty); `kv` supplies the layers in order.
 bool session_file_write(const std::string& path, const SavedConversation& meta, const std::vector<SessionKvSource>& kv,
                         const SessionFileIdentity& id, size_t& bytes, std::string& error,
@@ -244,6 +255,16 @@ uint64_t session_read_peak_bytes(uint64_t file_bytes);
 bool session_file_read(const std::string& path, const SessionFileIdentity& id, SavedConversation& image,
                        size_t& bytes, std::string& error, const SessionReadLimits& limits = {},
                        SessionStatus* status = nullptr);
+
+// session_file_read with the K/V streamed: layer i of the file goes to `sinks[i]` in blocks of at most
+// kSessionKvChunk bytes as it is read, and `image.kv` stays empty.  Its RAM: the running states, the checkpoints, the
+// 16 MiB read buffer and one chunk.  `limits.admit` is NOT asked (the caller admits that, bounding the states with
+// `limits`).  The payload hash is known only after the sinks were written: false then means the destinations may hold
+// partial or unverified bytes, and the caller must not use them (it resets the session); `finish` runs only on success.
+constexpr size_t kSessionKvChunk = 4u << 20;
+bool session_file_read_kv(const std::string& path, const SessionFileIdentity& id, SavedConversation& image,
+                          size_t& bytes, std::string& error, const SessionReadLimits& limits,
+                          const std::vector<SessionKvSink>& sinks, SessionStatus* status = nullptr);
 
 // The folder the free-space preflight asks about for `path`, by the rules of Windows or of POSIX (exposed so both can
 // be tested anywhere).  Windows: backslashes and a trailing backslash, as GetDiskFreeSpaceExW requires for a UNC

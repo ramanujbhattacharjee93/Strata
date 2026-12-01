@@ -46,6 +46,10 @@ bool conversation_kv_verify(const ConversationKv& image, const QsaState& state, 
 // conversation_kv_save).  Caller synchronizes the device first and keeps the state untouched while it is read.
 bool conversation_kv_source(SessionKvSource& source, const QsaState& state, const ModelGeometry& g,
                             int64_t upto, bool include_index, std::string& error);
+// The other way (session_file_read_kv): the layer's authoritative K/V as a streamed destination for a snapshot of
+// `upto` tokens - the same layout, bytes and residency refresh as conversation_kv_restore.  Caller synchronizes first.
+bool conversation_kv_sink(SessionKvSink& sink, const QsaState& state, const ModelGeometry& g,
+                          int64_t upto, bool include_index, std::string& error);
 // The bytes of each K/V part (k, v, k_scale, v_scale, pooled) a snapshot of `upto` tokens holds: no state read.
 bool conversation_kv_part_sizes(const QsaState& state, const ModelGeometry& g, int64_t upto, bool include_index,
                                 std::array<uint64_t, 5>& sizes, std::string& error);

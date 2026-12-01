@@ -14880,34 +14880,72 @@ int main(int argc, char** argv) {
             }
             return m;
         };
-        // the file of entry i into `incoming` (validated later as a parked image is); the entry and its file go
-        auto disk_take = [&](int i, std::optional<strata::core::SavedConversation>& incoming) -> bool {
-            DiskParked d = std::move(disk_parked[(size_t) i]);
+        // Entry i leaves the list for this request (`taken`): `incoming` gets a placeholder of its tokens only, so the request
+        // path parks the outgoing conversation as for any parked one coming in; disk_restore reads the file once that is done.
+        auto disk_pick = [&](int i, std::optional<strata::core::SavedConversation>& incoming, std::optional<DiskParked>& taken) {
+            taken.emplace(std::move(disk_parked[(size_t) i]));
             disk_parked.erase(disk_parked.begin() + i);
-            disk_bytes -= std::min(disk_bytes, d.bytes);
+            disk_bytes -= std::min(disk_bytes, taken->bytes);
+            strata::core::SavedConversation head;
+            head.live.ids = taken->ids;
+            head.cvec = taken->cvec;
+            incoming.emplace(std::move(head));
+        };
+        // The file into the main session (*main_ssp, its drafter's K/V *main_mtpp): the running states and checkpoints into
+        // `head`, the K/V streamed in kSessionKvChunk blocks straight into the session's pools (session_file_read_kv), so the
+        // RAM it takes is the states, their tokens, the read buffer and one chunk - not the K/V.  False before the first K/V
+        // write (identity, limits, RAM) or after it (a read or hash failure): either way the caller resets the session.
+        // The file goes in both cases.
+        auto disk_restore = [&](const DiskParked& d, strata::core::SavedConversation& head) -> bool {
             const auto t0 = Clock::now();
             std::string e;
             bool ok = false;
+            const strata::core::QsaState* draft = use_mtp ? &main_mtpp->kv_state() : nullptr;
+            const int64_t upto = (int64_t) d.ids.size();
             try {
                 strata::core::SessionFileIdentity id;
-                if (session_identity(id, e, [] {})) {
-                    strata::core::SessionReadLimits limits;
+                strata::core::SessionReadLimits limits;
+                strata::core::ConversationStateSizes z;
+                if (session_identity(id, e, [] {}) &&
+                    strata::core::conversation_session_read_limits(limits, *main_ssp, g, draft, (uint64_t) o.max_context,
+                                                                   (uint64_t) std::max(o.prompt_cache, 1), e) &&
+                    strata::core::conversation_session_sizes(g, *main_ssp, z, e)) {
+                    limits.max_checkpoints = d.checks.size();   // what was parked: the admission below covers them
                     limits.progress = [](uint64_t done, uint64_t) {
                         strata::core::progress_at("reading a parked conversation from disk, MiB", (int64_t) (done >> 20));
                         strata::core::progress_allow(0);
                     };
-                    limits.admit = disk_admit;
+                    const uint64_t q = (uint64_t) std::max<int64_t>(main_ssp->qsa_alloc, 0);
+                    const uint64_t state = z.gdn + z.ple + q * ((uint64_t) z.tail + z.dead + z.block_pos);
+                    const uint64_t states = 1 + (uint64_t) d.checks.size();   // the live one and each checkpoint
+                    const uint64_t need = states * (state + (uint64_t) upto * sizeof(int32_t)) + (16u << 20) +
+                                          strata::core::kSessionKvChunk + (1u << 20);
                     pools_budget.shrink((size_t) -1);
-                    strata::core::SavedConversation image;
+                    strata::core::release_free_heap();
+                    std::vector<strata::core::SessionKvSink> sinks((size_t) q + (draft != nullptr ? 1 : 0));
+                    bool sinks_ok = disk_admit(need, e) && ver.wait_commit(e);
+                    if (sinks_ok && cudaDeviceSynchronize() != cudaSuccess) { sinks_ok = false; e = "device sync failed"; }
+                    for (size_t j = 0; sinks_ok && j < (size_t) q; ++j)
+                        sinks_ok = strata::core::conversation_kv_sink(sinks[j], main_ssp->qsa_states[(size_t) main_ssp->qsa_ord0 + j],
+                                                                      g, upto, true, e);
+                    if (sinks_ok && draft != nullptr) sinks_ok = strata::core::conversation_kv_sink(sinks.back(), *draft, g, upto, false, e);
                     size_t bytes = 0;
                     strata::core::SessionStatus st;
-                    if (strata::core::conversation_session_read_limits(limits, *main_ssp, g,
-                                                                       use_mtp ? &main_mtpp->kv_state() : nullptr,
-                                                                       (uint64_t) o.max_context,
-                                                                       (uint64_t) std::max(o.prompt_cache, 1), e) &&
-                        strata::core::session_file_read(d.path, id, image, bytes, e, limits, &st)) {
-                        incoming.emplace(std::move(image));
-                        ok = true;
+                    if (sinks_ok && strata::core::session_file_read_kv(d.path, id, head, bytes, e, limits, sinks, &st)) {
+                        if (head.live.ids != d.ids || head.cvec != d.cvec || !head.live.imgs.empty()) {
+                            e = "the file holds another conversation";
+                        } else if (strata::core::conversation_checkpoint_restore(head.live, *main_ssp, g, e) &&
+                                   cudaDeviceSynchronize() == cudaSuccess) {
+                            // the parked checkpoints: prefixes of the live tokens, text only (as the park chose them)
+                            head.checkpoints.erase(std::remove_if(head.checkpoints.begin(), head.checkpoints.end(),
+                                [&](const ConvCheckpoint& c) {
+                                    return c.ids.empty() || c.ids.size() > head.live.ids.size() || !c.imgs.empty() ||
+                                           !std::equal(c.ids.begin(), c.ids.end(), head.live.ids.begin());
+                                }), head.checkpoints.end());
+                            ok = true;
+                        } else if (e.empty()) {
+                            e = "device sync failed";
+                        }
                     }
                 }
             } catch (const std::bad_alloc&) {
@@ -20105,6 +20143,7 @@ int main(int argc, char** argv) {
                 }
             }
             std::optional<strata::core::SavedConversation> incoming;
+            std::optional<DiskParked> disk_in;   // --conversation-disk: `incoming` is this file's placeholder (disk_restore below)
             // A checkpoint inside ANOTHER parked conversation (a sibling subagent's system prompt and tools, say) is
             // borrowed: its K/V up to there and the checkpoint come over, and that conversation stays parked for its
             // own next turn (ConversationCache::borrows).  Everything else is taken whole, as before.
@@ -20198,7 +20237,8 @@ int main(int argc, char** argv) {
                 incoming.emplace(conversations.take(parked.index));
             if (!incoming && !borrow && disk_on && req_imgs.empty()) {   // --conversation-disk: a parked file holds more of it
                 const auto dm = disk_best(ids, want_cvec);
-                if (dm.index >= 0 && dm.tokens > std::max({resume, slot_tokens, parked.tokens}) && disk_take(dm.index, incoming)) {
+                if (dm.index >= 0 && dm.tokens > std::max({resume, slot_tokens, parked.tokens})) {
+                    disk_pick(dm.index, incoming, disk_in);
                     taken = strata::core::ConversationCache::Match{SIZE_MAX, dm.tokens, dm.live, 0};
                     from_ssd = true;   // (as an SSD tier image: not the RAM tier's, so no exchange with it)
                 }
@@ -20221,7 +20261,7 @@ int main(int argc, char** argv) {
                     break;
                 }
             }
-            if (incoming && !strata::core::conversation_snapshot_validate(*incoming, ss, g,
+            if (incoming && !disk_in && !strata::core::conversation_snapshot_validate(*incoming, ss, g,
                     use_mtp && (stages.empty() || mtp_first) ? &mtp.kv_state() : nullptr, err)) {
                 std::fprintf(stderr, "strata serve: conversation cache: discard invalid snapshot (%s)\n", err.c_str());
                 incoming.reset();
@@ -20263,10 +20303,17 @@ int main(int argc, char** argv) {
                                  (long long) strata::program::conv_cache::kRestoreFirstUseMib);
                     auto retry = std::move(*incoming);
                     incoming.reset();
-                    if (!conversations.put(std::move(retry)))
+                    if (!disk_in && !conversations.put(std::move(retry)))   // (--conversation-disk: its file goes below)
                         std::fprintf(stderr, "strata serve: conversation cache: could not return the skipped snapshot\n");
                     err.clear();
                 }
+            }
+            if (disk_in && !incoming) {   // --conversation-disk: the picked file is not restored after all
+                std::error_code ec;
+                std::filesystem::remove(disk_in->path, ec);
+                std::fprintf(stderr, "strata serve: conversation disk: %zu tokens not read back; the prompt is read\n",
+                             disk_in->ids.size());
+                disk_in.reset();
             }
             if (borrow) {
                 const strata::core::SavedConversation* donor = conversations.find(parked.serial);
@@ -20597,9 +20644,30 @@ int main(int argc, char** argv) {
                              (long long) resume, std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
                              conversations.size(), conversations.bytes(), conversations.borrowed());
             }
+            // --conversation-disk: the picked file, streamed into the main session now that the outgoing one is parked.  A
+            // failure may leave the session half written: the prompt is then read from token 0 (resume 0 zeroes it below).
+            bool disk_streamed = false;
+            if (incoming && disk_in) {
+                strata::core::SavedConversation head;
+                if (disk_restore(*disk_in, head)) {
+                    *incoming = std::move(head);
+                    disk_streamed = true;
+                } else {
+                    incoming.reset();
+                    live.clear();
+                    live_imgs.clear();
+                    checks.clear();
+                    tail_ckpt_len = -1;
+                    live_ok = false;
+                    resume = 0;
+                    from_live = false;
+                    lent_slot = -1;
+                }
+                disk_in.reset();
+            }
             if (incoming) {
                 const auto t0 = swapped_parked ? swap_t0 : Clock::now();
-                if (!swapped_parked && strata::core::conversation_snapshot_restore(*incoming, ss, g,
+                if (!swapped_parked && !disk_streamed && strata::core::conversation_snapshot_restore(*incoming, ss, g,
                         use_mtp && (stages.empty() || mtp_first) ? &mtp.kv_state() : nullptr, err) !=
                     strata::core::ConversationRestore::restored) {
                     // Already prevalidated above: a failure here is fatal, never
@@ -20618,7 +20686,7 @@ int main(int argc, char** argv) {
                     }
                     if (cudaDeviceSynchronize() != cudaSuccess) { std::printf("ERR stage sync\n"); return 1; }
                 }
-                if (use_mtp && std::getenv("STRATA_SNAPSHOT_VERIFY") != nullptr) {
+                if (use_mtp && !disk_streamed && std::getenv("STRATA_SNAPSHOT_VERIFY") != nullptr) {
                     uint64_t draft_hash = 0;
                     const auto& draft_kv = stages.empty() || mtp_first ? incoming->kv.back() : incoming->stage_images.back().kv.back();
                     const strata::core::OnDevice on_d(stages.empty() || mtp_first ? 0 : stages.back()->dev);
@@ -20645,7 +20713,7 @@ int main(int argc, char** argv) {
                 cvec_cached = incoming->cvec;
                 resume = taken.tokens;   // (parked.tokens unless the image came from the SSD tier)
                 from_live = taken.live;
-                if (!swapped_parked && std::getenv("STRATA_SNAPSHOT_FULL_CAPTURE") == nullptr) {
+                if (!swapped_parked && !disk_streamed && std::getenv("STRATA_SNAPSHOT_FULL_CAPTURE") == nullptr) {
                     std::vector<std::vector<strata::core::ConversationKv>> stage_kv;   // every stage's, for its next park
                     for (auto& si : incoming->stage_images) stage_kv.push_back(std::move(si.kv));
                     conversations.retain(std::move(incoming->kv), int64_t(live.size()), std::move(stage_kv), live);

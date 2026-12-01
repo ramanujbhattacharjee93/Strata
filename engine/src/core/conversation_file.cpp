@@ -716,6 +716,8 @@ struct In {
     const SessionReadLimits& limits;
     SessionError kind = SessionError::invalid;
     size_t kv_layer = 0;
+    const std::vector<SessionKvSink>* sinks = nullptr;   // session_file_read_kv: the K/V goes there, through `chunk`
+    std::vector<uint8_t> chunk;
     bool fail(const std::string& m) { if (error.empty()) error = "session file: " + m; return false; }
     bool raw(void* p, size_t c) {
         if (c > left) return fail("payload ends early");
@@ -749,6 +751,22 @@ struct In {
         b.resize((size_t) n);
         return b.visit(0, b.size(), [&](uint8_t* p, size_t c, size_t) { return raw(p, c); });
     }
+    // session_file_read_kv: part `part` of a K/V layer, exactly the sink's size, through the chunk into the sink
+    bool stream(const SessionKvSink& s, size_t part) {
+        uint64_t n = 0;
+        if (!count(n, 1, s.sizes[part])) return false;
+        if (n != s.sizes[part]) return fail("K/V part " + std::to_string(part) + " does not match this session's size");
+        for (uint64_t at = 0; at < n;) {
+            const size_t c = (size_t) std::min<uint64_t>(chunk.size(), n - at);
+            if (!raw(chunk.data(), c)) return false;
+            if (!s.write || !s.write(part, (size_t) at, chunk.data(), c)) {
+                kind = SessionError::io;
+                return fail("K/V write: " + (s.error ? s.error() : std::string("failed")));
+            }
+            at += c;
+        }
+        return true;
+    }
 };
 
 bool get_checkpoint(In& in, ConversationCheckpoint& c) {
@@ -781,6 +799,20 @@ bool get_payload(In& in, SavedConversation& s) {
     s.checkpoints.resize((size_t) n);
     for (auto& c : s.checkpoints) if (!get_checkpoint(in, c)) return false;
     if (!in.count(n, 96, in.limits.max_kv_layers)) return false;
+    if (in.sinks != nullptr) {   // session_file_read_kv: each layer into its sink, nothing kept here
+        if (n != in.sinks->size()) return in.fail("K/V layer count does not match this session's");
+        for (size_t i = 0; i < in.sinks->size(); ++i) {
+            const SessionKvSink& k = (*in.sinks)[i];
+            in.kv_layer = i;
+            int64_t h[7] = {};
+            for (int64_t& v : h) if (!in.i64(v)) return false;
+            if (h[0] != k.format || h[1] != k.cells || h[2] != k.heads || h[3] != k.head_dim || h[4] != k.page_size ||
+                h[5] != k.pooled_rows || h[6] != k.idx_dim)
+                return in.fail("K/V layer " + std::to_string(i) + " has another geometry than this session's");
+            for (size_t part = 0; part < 5; ++part) if (!in.stream(k, part)) return false;
+        }
+        return true;
+    }
     s.kv.resize((size_t) n);
     for (auto& k : s.kv) {
         in.kv_layer = (size_t) (&k - s.kv.data());
@@ -1229,7 +1261,8 @@ bool session_file_write(const std::string& path, const SavedConversation& image,
 
 namespace {
 bool read_impl(const std::string& path, const SessionFileIdentity& id, SavedConversation& image,
-               size_t& bytes, std::string& error, const SessionReadLimits& limits, SessionStatus& st) {
+               size_t& bytes, std::string& error, const SessionReadLimits& limits, SessionStatus& st,
+               const std::vector<SessionKvSink>* sinks = nullptr) {
     error.clear();
     st = {};
     st.error = SessionError::invalid;   // every refusal below, unless the step says otherwise
@@ -1270,7 +1303,7 @@ bool read_impl(const std::string& path, const SessionFileIdentity& id, SavedConv
                 std::to_string(kHeader + payload + kTrailer) + ")";
         return false;
     }
-    if (limits.admit) {
+    if (limits.admit && sinks == nullptr) {   // (session_file_read_kv: the caller admitted its states)
         std::string why;
         if (!limits.admit(session_read_peak_bytes(size), why)) {
             st.error = SessionError::memory;
@@ -1280,6 +1313,10 @@ bool read_impl(const std::string& path, const SessionFileIdentity& id, SavedConv
     }
     SavedConversation parsed;
     In in{&f, SessionHasher(0), payload, error, limits};
+    if (sinks != nullptr) {
+        in.sinks = sinks;
+        in.chunk.resize(kSessionKvChunk);
+    }
     if (!get_payload(in, parsed)) { st.error = in.kind; return false; }
     if (in.left) { error = "session file: payload has " + std::to_string(in.left) + " unparsed bytes"; return false; }
     uint8_t t[kTrailer];
@@ -1288,6 +1325,13 @@ bool read_impl(const std::string& path, const SessionFileIdentity& id, SavedConv
     std::memcpy(&ph, t, 8);
     if (ph != in.hash.digest()) { error = "session file: payload checksum mismatch"; return false; }
     if (std::memcmp(t + 8, kEnd, 8) != 0) { error = "session file: bad end marker"; return false; }
+    if (sinks != nullptr)
+        for (const SessionKvSink& k : *sinks)
+            if (k.finish && !k.finish()) {
+                st.error = SessionError::io;
+                error = "session file: K/V residency refresh: " + (k.error ? k.error() : std::string("failed"));
+                return false;
+            }
     image = std::move(parsed);
     bytes = (size_t) size;
     st.error = SessionError::none;
@@ -1301,6 +1345,22 @@ bool session_file_read(const std::string& path, const SessionFileIdentity& id, S
     bool ok = false;
     try {
         ok = read_impl(path, id, image, bytes, error, limits, st);
+    } catch (const std::bad_alloc&) {
+        error = "session file: out of memory while reading " + path;
+        st.error = SessionError::memory;
+        ok = false;
+    }
+    if (status) *status = st;
+    return ok;
+}
+
+bool session_file_read_kv(const std::string& path, const SessionFileIdentity& id, SavedConversation& image,
+                          size_t& bytes, std::string& error, const SessionReadLimits& limits,
+                          const std::vector<SessionKvSink>& sinks, SessionStatus* status) {
+    SessionStatus st;
+    bool ok = false;
+    try {
+        ok = read_impl(path, id, image, bytes, error, limits, st, &sinks);
     } catch (const std::bad_alloc&) {
         error = "session file: out of memory while reading " + path;
         st.error = SessionError::memory;
