@@ -14699,8 +14699,9 @@ int main(int argc, char** argv) {
                   ram_note(mem) + ")";
             return false;
         };
-        // the main session's conversation to a file (best effort: a refusal or failure only says so)
-        auto disk_park = [&]() {
+        // the main session's conversation to a file (best effort: a refusal or failure only says so).  `usable`: the
+        // checkpoints of `checks` the incoming request can still use (the request drops the others right after the park)
+        auto disk_park = [&](const std::function<bool(const ConvCheckpoint&)>& usable) {
             if (!disk_on || !live_ok || live.empty() || !live_imgs.empty() ||
                 (int64_t) live.size() < o.conversation_disk_min_tokens)
                 return;
@@ -14743,13 +14744,60 @@ int main(int argc, char** argv) {
                     sl.images = 0;
                     sl.kv_layers = (uint64_t) std::max<int64_t>(main_ssp->qsa_alloc, 0) + (draft != nullptr ? 1 : 0);
                 }
-                pools_budget.shrink((size_t) -1);   // (the park pools' idle memory goes back before the RAM checks)
+                // With no RAM tier to park them too, the checkpoints the incoming request cannot use go BEFORE the RAM check:
+                // the file's (the deepest) moves into its list instead of being copied, the others are freed.  A refused or
+                // failed park leaves `checks` with the usable ones, as the request would.
                 std::vector<ConvCheckpoint> disk_checks;
-                if (!strata::core::session_save_checkpoints(checks, sl, disk_admit, disk_checks, e)) {
+                bool moved = false;
+                if (!conversations.enabled() && !checks.empty()) {
+                    strata::core::conversation_checkpoint_join(nullptr);   // (STRATA_CKPT_ASYNC: no copy into them in flight)
+                    const ConvCheckpoint* sel = strata::core::session_deepest_checkpoint(checks);
+                    std::vector<ConvCheckpoint> kept;
+                    size_t released = 0;
+                    uint64_t released_bytes = 0;
+                    for (ConvCheckpoint& c : checks) {
+                        if (usable(c)) {
+                            kept.push_back(std::move(c));
+                        } else if (&c == sel && c.stage_parts.empty() && c.imgs.empty() && !c.ids.empty() &&
+                                   c.ids.size() <= live.size() && std::equal(c.ids.begin(), c.ids.end(), live.begin())) {
+                            disk_checks.push_back(std::move(c));
+                            moved = true;
+                        } else {
+                            released_bytes += c.bytes();
+                            ++released;
+                            ConvCheckpoint gone = std::move(c);   // (freed here)
+                        }
+                    }
+                    checks = std::move(kept);
+                    if (tail_ckpt_len >= 0 && std::none_of(checks.begin(), checks.end(), [&](const ConvCheckpoint& c) {
+                            return (int64_t) c.ids.size() == tail_ckpt_len; }))
+                        tail_ckpt_len = -1;
+                    if (moved && !strata::core::conversation_checkpoint_validate(disk_checks.front(), *main_ssp, g, e)) {
+                        released_bytes += disk_checks.front().bytes();   // (parked without it)
+                        ++released;
+                        disk_checks.clear();
+                        moved = false;
+                        e.clear();
+                    }
+                    if (released > 0) {
+                        pools_budget.shrink((size_t) -1);
+                        strata::core::release_free_heap();   // the RAM check below reads what came back
+                        std::fprintf(stderr, "strata serve: conversation disk: released %zu prompt checkpoints (%.0f MiB) of the "
+                                             "outgoing conversation before parking\n", released, (double) released_bytes / 1048576.0);
+                    }
+                }
+                pools_budget.shrink((size_t) -1);   // (the park pools' idle memory goes back before the RAM checks)
+                if (moved) {   // the file's checkpoint is in RAM already: the park copies the live state and its buffers only
+                    if (!disk_admit(strata::core::session_save_peak_bytes(nullptr, sl), e)) {
+                        std::fprintf(stderr, "strata serve: conversation disk: %s; not parked\n", e.c_str());
+                        return;
+                    }
+                } else if (!strata::core::session_save_checkpoints(checks, sl, disk_admit, disk_checks, e)) {
                     std::fprintf(stderr, "strata serve: conversation disk: %s; not parked\n", e.c_str());
                     return;
                 }
-                const strata::core::ConversationView view{live, live_imgs, disk_checks, cvec_cached};
+                static const std::vector<ConvCheckpoint> no_checks;
+                const strata::core::ConversationView view{live, live_imgs, moved ? no_checks : disk_checks, cvec_cached};
                 strata::core::SavedConversation meta;
                 std::vector<strata::core::SessionKvSource> sources;
                 struct DiskStage {   // the ordinary watchdog limit again afterwards, whichever way this ends
@@ -14761,6 +14809,7 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "strata serve: conversation disk: %s; not parked\n", e.c_str());
                     return;
                 }
+                if (moved) meta.checkpoints = std::move(disk_checks);   // (validated above: a prefix of the live tokens)
                 strata::core::SessionWriteOptions wo;
                 wo.min_free_bytes = (uint64_t) o.session_min_free_mib << 20;
                 wo.progress = [](uint64_t done, uint64_t) {
@@ -14782,7 +14831,7 @@ int main(int argc, char** argv) {
                 DiskParked d;
                 d.path = path;
                 d.ids = live;
-                for (const ConvCheckpoint& c : disk_checks)
+                for (const ConvCheckpoint& c : meta.checkpoints)
                     if (c.imgs.empty()) d.checks.push_back(c.ids);
                 d.cvec = cvec_cached;
                 d.bytes = bytes;
@@ -20307,7 +20356,14 @@ int main(int argc, char** argv) {
                 };
             }
             // --conversation-disk: the conversation the main session gives up, to a file (beside the RAM tier's park below)
-            if ((!from_live || incoming || slot_source >= 0) && !keep_branch && !reply_replaced) disk_park();
+            // (`usable`: what the off-path erase below keeps - nothing when another state comes in, the cvec changes or the
+            // read starts at 0)
+            if ((!from_live || incoming || slot_source >= 0) && !keep_branch && !reply_replaced) {
+                const bool drops_all = incoming.has_value() || borrow || slot_source >= 0 || want_cvec != cvec_cached || resume <= 0;
+                disk_park([&](const ConvCheckpoint& c) {
+                    return !drops_all && (int64_t) c.ids.size() <= resume && starts_with(c.ids, c.imgs);
+                });
+            }
             bool swapped_parked = false;
             Clock::time_point swap_t0;
             // A retained K/V matching the live prefix stays for park_current;
