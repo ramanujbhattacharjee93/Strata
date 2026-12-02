@@ -43,7 +43,7 @@
     "--vram-reserve-mib",
     "400",
     "--conversation-cache-min-free-mib",
-    "1024"
+    "512"
   ],
   "cwd": "/home/rambhatt/.local/opt/Strata-up",
   "tokenizer": "/srv/LLM/Strata-data/packs/unsloth-ud-iq4_xs/tokenizer",

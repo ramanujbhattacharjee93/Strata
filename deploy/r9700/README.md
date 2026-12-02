@@ -11,7 +11,7 @@ Upstream release v0.2.23 (Linux Qwen engine 0.1.70) plus four opt-in local chang
 - `STRATA_FZ_PAIR` / `STRATA_FZ_ROUTE` / `STRATA_FZ_NOPCIE`: decode fusions (+9% / +5% / +3% at 1/2/3 streams in an A/B).
 
 Runtime settings that matter: `"parallel": 3`, `--vram-reserve-mib 400`, `--conversation-cache-mib 0`,
-`--conversation-spill-mib 0`, `--conversation-cache-min-free-mib 1024`, `STRATA_ROUTE_TAIL_SKIP=7` (upstream's default
+`--conversation-spill-mib 0`, `--conversation-cache-min-free-mib 512`, `STRATA_ROUTE_TAIL_SKIP=7` (upstream's default
 is off), `STRATA_RESIDENT_HEADROOM_GIB=2.5`, and the host sysctl `vm.compaction_proactiveness=0` (see `sysctl/`).
 
 Measured 2026-11-30 (3 slots, vision on), combined decode tok/s: 1 stream 76-80, 2 streams 99-106, 3 streams 116-124
@@ -21,3 +21,9 @@ Files: `strata-unsloth-ud-iq4_xs.json` (api_key redacted), `systemd/50-upstream.
 strata-r9700.service), `sysctl/60-strata-compaction.conf`, `BUILD.json`.
 Rollback: remove the drop-in, `systemctl --user daemon-reload`, restart strata-r9700 (the 0.1.43 tree in
 ~/.local/opt/Strata is untouched).
+
+2026-12-01: the park RAM floor is 512 MiB. A park needs ~129 MiB, and under load only ~0.6-0.97 GiB is free, so the
+1024 MiB floor refused ~95% of parks (fixed-seed stress: 57 refused, 1 parked). At 512 MiB: 87 parked, 14 refused,
+66 read back, 100 vs ~57 requests in 15 min. Idle-slot checkpoint trim (STRATA_IDLE_SLOT_CKPTS, 361ec04) and
+--prompt-cache 3 were measured and left off: no slot held checkpoints at park time, so they freed nothing useful.
+Production binary is 54714ca (the slot admission moves checkpoints instead of copying them: 1.3 ms vs 156 ms median).

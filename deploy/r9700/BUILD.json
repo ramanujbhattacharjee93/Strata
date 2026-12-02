@@ -9,11 +9,12 @@
  "rocm": "/opt/rocm/core-10.1",
  "build": "cmake -S engine -B build-r9700 -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF -DSTRATA_ENABLE_SYCL=OFF -DCMAKE_HIP_ARCHITECTURES=gfx1201 -DGPU_TARGETS=gfx1201 -DSTRATA_BUILD_TESTS=OFF && cmake --build build-r9700 --target strata",
  "binary": "bin/strata",
- "binary_sha256": "f6d191094ad54bbc5c9790d3b128ded0307e9cf02efd384728e69c0bb1e721bc",
+ "binary_sha256": "5c6259ab5a10ef23466b4374c6274a852ec5b00750c11c1062ad116792a05222",
  "local_patches": [
   "slot-pool (STRATA_SLOT_POOL)",
   "conversation-disk (+ checkpoint release at park, streamed read-back)",
   "STRATA_HC_Q8=2 alias",
   "decode fusions STRATA_FZ_PAIR/ROUTE/NOPCIE"
- ]
+ ],
+ "source_commit": "54714ca"
 }
