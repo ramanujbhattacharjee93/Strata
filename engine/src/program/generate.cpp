@@ -17220,7 +17220,8 @@ int main(int argc, char** argv) {
             int pen_n = 0;                 ///< its request's penalty window (penalty_last_n) when it has a repeat / frequency / presence penalty, else 0
             bool cached = false;           ///< idle, and its sessions still hold `ids`
             bool cvec = true;              ///< the control vector setting `ids` were read with
-            bool img = false;              ///< the conversation has pictures (never reused from the slot)
+            bool img = false;              ///< the conversation has pictures (never reused from the slot, except with STRATA_SLOT_POOL)
+            std::vector<ImgKey> imgs;      ///< STRATA_SLOT_POOL: the pictures of `ids` (where, which), so the record goes with its session
             // the checkpoint its prompt read took at the last turn boundary (the history before the new turn's
             // header): a client's next turn renders the history again WITHOUT this reply's thinking, so it matches
             // the slot's tokens only up to there - the slot's K/V up to it plus this state continue from it
@@ -17334,13 +17335,17 @@ int main(int argc, char** argv) {
             return ver.bind_session(*main_ssp, e);
         };
         // the main session's conversation record (live, checks...) <-> a slot's (ids, checks...); the checkpoints move
+        // (a conversation with pictures too: the record keeps them, and the request path matches a picture by its key, #2228)
         auto pool_main_to_slot = [&](BSlot& sl) {
             sl = BSlot{};
-            sl.cached = live_ok && live_imgs.empty() && o.prompt_cache > 0 && !live.empty();
+            sl.cached = live_ok && o.prompt_cache > 0 && !live.empty();
             if (sl.cached) {
                 sl.ids = live;
+                sl.imgs = live_imgs;
+                sl.img = !live_imgs.empty();
                 for (ConvCheckpoint& c : checks)
-                    if (c.imgs.empty() && c.ids.size() < live.size() && std::equal(c.ids.begin(), c.ids.end(), live.begin()))
+                    if (c.ids.size() < live.size() && std::equal(c.ids.begin(), c.ids.end(), live.begin()) &&
+                        c.imgs == imgs_below(live_imgs, (int64_t) c.ids.size()))
                         sl.checks.push_back(std::move(c));
             }
             sl.cvec = cvec_cached;
@@ -17353,6 +17358,7 @@ int main(int argc, char** argv) {
             live_ok = sl.cached;
             if (sl.cached) {
                 live = std::move(sl.ids);
+                live_imgs = std::move(sl.imgs);
                 for (ConvCheckpoint& c : sl.checks) {
                     checks.push_back(std::move(c));
                     checks.back().used = ++check_clock;
@@ -17409,14 +17415,17 @@ int main(int argc, char** argv) {
             int best = -1;
             int64_t best_score = 0;
             bool best_whole = false;   // the score is the slot's whole record (not one of its checkpoints)
-            if (o.prompt_cache > 0 && !images)
+            // (a request with pictures too: the tokens choose the session - a picture's tokens are its placeholders - and
+            // the request path resumes only where the pictures are the same, as it does in the main session)
+            (void) images;
+            if (o.prompt_cache > 0)
                 for (int b = 0; b < (int) bs.size(); ++b) {
                     const BSlot& sl = bs[(size_t) b];
                     if (slot_phys[(size_t) b] < 0 || sl.active || !sl.cached || sl.tainted || sl.cvec != want) continue;
                     const int64_t whole = prefix(sl.ids);
                     int64_t sc = whole;
                     for (const ConvCheckpoint& c : sl.checks)
-                        if (c.imgs.empty()) sc = std::max(sc, prefix(c.ids));
+                        sc = std::max(sc, prefix(c.ids));
                     if (sc > best_score || (sc == best_score && sc > 0 && b == admit)) {
                         best = b;
                         best_score = sc;
@@ -18027,7 +18036,7 @@ int main(int argc, char** argv) {
                         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
                         std::printf("BDONE %d %lld %s %.1f%s\n", b, (long long) sl.produced, fin, ms, strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str());
                         sl.active = false;
-                        sl.cached = o.prompt_cache > 0 && !sl.img && !sl.tainted;
+                        sl.cached = o.prompt_cache > 0 && (!sl.img || !pool_ss.empty()) && !sl.tainted;
                         break;
                     }
                     sl.x = y;
@@ -18571,7 +18580,7 @@ int main(int argc, char** argv) {
                     sl.draft_ready = false;
                     // a cache again (#857), as on the pipelined path without drafts: final once its commits have run
                     // (pmtp_settle, before anything reads the slot's sessions)
-                    sl.cached = o.prompt_cache > 0 && !sl.img && !sl.tainted;
+                    sl.cached = o.prompt_cache > 0 && (!sl.img || !pool_ss.empty()) && !sl.tainted;
                     blk.ended = true;
                 };
                 if (blk.rd) {
@@ -18797,7 +18806,7 @@ int main(int argc, char** argv) {
                         // a pipelined slot is a cache again (#857: a request left alone in its slot goes back to the solo path with its
                         // drafts): its state is final once its last window has left the last stage.  A later group window whose pad
                         // row writes this slot clears the flag (below, where the group starts), so a stale state is never reused
-                        sl.cached = o.prompt_cache > 0 && !sl.img && !sl.tainted;
+                        sl.cached = o.prompt_cache > 0 && (!sl.img || !pool_ss.empty()) && !sl.tainted;
                     } else {
                         sl.x = y;
                         sl.p += 1;
@@ -24474,20 +24483,27 @@ int main(int argc, char** argv) {
                             sl.checks.push_back(src_c);
                         }
                     };
-                    if (!sl.img && !pool_ss.empty()) {
+                    if (!pool_ss.empty()) {
                         // STRATA_SLOT_POOL: the session itself went to the slot (copy_to_slot renamed it) and the main
                         // record is dropped at the next request (pool_adopt), so the checkpoints #6533 carries MOVE with
                         // it instead of being copied: ~120 MB and ~75 ms each, ~0.7 GB of fresh pages for six, written
-                        // just before the next GPU call on a host with ~2 GiB of RAM left
+                        // just before the next GPU call on a host with ~2 GiB of RAM left.  A conversation with pictures
+                        // too, with its pictures (sl.imgs): without them its record and checkpoints were dropped here and
+                        // its next turn read the whole prompt again
+                        sl.imgs = live_imgs;
+                        auto same_pics = [&](const ConvCheckpoint& c) {
+                            return c.imgs == imgs_below(live_imgs, (int64_t) c.ids.size());
+                        };
                         std::vector<size_t> carry;
                         for (size_t i = 0; i < checks.size(); ++i) {
                             if (best != nullptr && !best_lent && i == best_at) continue;
                             const ConvCheckpoint& c = checks[i];
                             if (best != nullptr && c.ids.size() == best->ids.size()) continue;
-                            if (c.ids.size() < live.size() && std::equal(c.ids.begin(), c.ids.end(), live.begin()))
+                            if (c.ids.size() < live.size() && std::equal(c.ids.begin(), c.ids.end(), live.begin()) &&
+                                same_pics(c))
                                 carry.push_back(i);
                         }
-                        if (best != nullptr && !best_lent) carry.push_back(best_at);
+                        if (best != nullptr && !best_lent && same_pics(*best)) carry.push_back(best_at);
                         for (size_t i : carry) sl.checks.push_back(std::move(checks[i]));
                         if (best != nullptr && best_lent) push_ckpt_copy(*best);   // (another slot keeps it)
                         std::sort(carry.begin(), carry.end());
