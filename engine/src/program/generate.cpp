@@ -531,6 +531,20 @@ size_t ckpt_pool_ready_env() {
 }
 // how many dropped checkpoints the pool keeps (a batch admission drops and takes about two): 2, or more when STRATA_CKPT_POOL_READY asks
 size_t ckpt_pool_cap_env() { return std::max<size_t>(2, ckpt_pool_ready_env()); }
+// STRATA_IDLE_SLOT_CKPTS=N (opt-in, N >= 1, read once): an idle batch slot keeps only the N deepest of its checkpoints that
+// prefix its conversation (and any pin=N prefix); the others are freed, so their RAM is there for the next park.
+// 0, unset or not a number: every checkpoint stays, as before.
+int idle_slot_ckpts_env() {
+    static const int n = [] {
+        const char* v = std::getenv("STRATA_IDLE_SLOT_CKPTS");
+        if (v == nullptr || v[0] == '\0') return 0;
+        char* end = nullptr;
+        const long x = std::strtol(v, &end, 10);
+        if (end == v || *end != '\0' || x <= 0) return 0;
+        return (int) std::min(x, 64L);
+    }();
+    return n;
+}
 // STRATA_PARK_SEGPOOL_MIB=N (read once; Linux only, inert where the OS layer is not written - Windows, macOS): the host buffers of parked
 // conversations (K/V segments of 512 KiB and more) come from one arena of N MiB (at most a quarter of the conversation cache) that a
 // background thread makes resident, so a park's first touch of fresh pages is paid once at start instead of at every park (include/
@@ -17452,6 +17466,66 @@ int main(int argc, char** argv) {
         auto slot_rows = [&](int b) -> float* {
             return pool_mtp.empty() ? slot_mtp_rows[(size_t) b].get() : pool_rows[(size_t) slot_phys[(size_t) b]];
         };
+        // STRATA_IDLE_SLOT_CKPTS=N: every idle slot (not decoding, not a prompt read that gave way) keeps the N deepest of
+        // its checkpoints that prefix its conversation (those at a turn boundary first), and the pinned ones; the rest are freed here (not given to the
+        // checkpoint pool) and the heap is handed back, so the next park's RAM check sees it.  Off with
+        // STRATA_SLOT_CKPT_MOVE: the main session may resume from a checkpoint a slot keeps (lent_slot).
+        size_t idle_trim_bytes = 0;
+        bool idle_trim_said = false;
+        auto trim_idle_slots = [&]() {
+            const int keep_n = idle_slot_ckpts_env();
+            if (keep_n <= 0 || slot_ckpt_move_env()) return;
+            size_t freed = 0, dropped = 0;
+            for (BSlot& sl : bs) {
+                if (sl.active || sl.partial || (int) sl.checks.size() <= keep_n) continue;
+                auto prefix_len = [&](const ConvCheckpoint& c) -> int64_t {
+                    return c.ids.size() <= sl.ids.size() && std::equal(c.ids.begin(), c.ids.end(), sl.ids.begin())
+                               ? (int64_t) c.ids.size() : -1;
+                };
+                std::vector<size_t> order(sl.checks.size());
+                for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+                // a checkpoint that ends where a turn starts (the next token is --turn-token) is the one the next turn
+                // resumes from; one past it (a periodic checkpoint inside the assistant header) may not be a prefix of it
+                auto at_turn = [&](const ConvCheckpoint& c) {
+                    const int64_t L = prefix_len(c);
+                    return o.turn_token >= 0 && L >= 0 && L < (int64_t) sl.ids.size() &&
+                           (int64_t) sl.ids[(size_t) L] == o.turn_token;
+                };
+                std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+                    const bool ta = at_turn(sl.checks[a]), tb = at_turn(sl.checks[b]);
+                    if (ta != tb) return ta;
+                    return prefix_len(sl.checks[a]) > prefix_len(sl.checks[b]);
+                });
+                std::vector<char> keep(sl.checks.size(), 0);
+                int taken = 0;
+                for (size_t i : order)
+                    if (taken < keep_n && prefix_len(sl.checks[i]) >= 0) { keep[i] = 1; ++taken; }
+                for (size_t i = 0; i < sl.checks.size(); ++i)
+                    if (sl.checks[i].pinned) keep[i] = 1;
+                std::vector<ConvCheckpoint> kept;
+                for (size_t i = 0; i < sl.checks.size(); ++i) {
+                    if (keep[i]) {
+                        kept.push_back(std::move(sl.checks[i]));
+                    } else {
+                        freed += sl.checks[i].bytes();
+                        ++dropped;
+                        ConvCheckpoint gone = std::move(sl.checks[i]);   // (freed here)
+                    }
+                }
+                sl.checks = std::move(kept);
+            }
+            if (dropped == 0) return;
+            strata::core::release_free_heap();
+            idle_trim_bytes += freed;
+            if (!idle_trim_said) {
+                idle_trim_said = true;
+                std::fprintf(stderr, "strata batch: idle slots keep %d checkpoint%s (STRATA_IDLE_SLOT_CKPTS); freed %.0f MiB\n",
+                             keep_n, keep_n == 1 ? "" : "s", (double) freed / 1048576.0);
+            }
+            if (std::getenv("STRATA_PARK_TRACE") != nullptr)
+                std::fprintf(stderr, "strata parktrace: idle slots: %zu checkpoints freed (%.0f MiB, %.0f MiB since the start)\n",
+                             dropped, (double) freed / 1048576.0, (double) idle_trim_bytes / 1048576.0);
+        };
         // the session a request just left behind (its prompt) -> slot b's sessions, on every stage
         // the main sessions and the slot sessions of a stage live on the same device and are carved alike, so
         // a slot copy can go device to device (the same bytes into the same places as the checkpoint/K-V image
@@ -19021,6 +19095,7 @@ int main(int argc, char** argv) {
         };
         for (;;) {
             line_drain_ms = 0.0;
+            trim_idle_slots();   // (STRATA_IDLE_SLOT_CKPTS: the slots that finished in the last window, before the next request)
             strata::core::manifest::instance().flush_if_dirty("request");   // STRATA_MANIFEST: what the last request added (a no-op when off)
             // Between requests (nothing in flight): the park pools' upkeep, which the park and the prompt read leave alone
             if (!batch_on() && !(piped && pipe_inflight()) && !strata::core::progress().busy.load()) {
@@ -19648,6 +19723,7 @@ int main(int argc, char** argv) {
                 if (main_phys >= 0 && ver.session() != pool_ss[(size_t) main_phys]) return 1;   // the verifier did not follow
                 continue;
             }
+            trim_idle_slots();   // (STRATA_IDLE_SLOT_CKPTS: the main session's last conversation, if pool_adopt left it in a slot)
             strata::core::SessionState& ss = *main_ssp;
             strata::core::MtpDrafter& mtp = *main_mtpp;
             if (geni || !mrope_identity) {
