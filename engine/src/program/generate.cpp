@@ -20407,6 +20407,17 @@ int main(int argc, char** argv) {
             // read starts at 0)
             if ((!from_live || incoming || slot_source >= 0) && !keep_branch && !reply_replaced) {
                 const bool drops_all = incoming.has_value() || borrow || slot_source >= 0 || want_cvec != cvec_cached || resume <= 0;
+                if (disk_on && std::getenv("STRATA_PARK_TRACE") != nullptr) {   // the checkpoint RAM each record holds at a park
+                    auto held = [](const std::vector<ConvCheckpoint>& v) {
+                        size_t n = 0;
+                        for (const ConvCheckpoint& c : v) n += c.bytes();
+                        return std::to_string(v.size()) + "/" + std::to_string(n >> 20);
+                    };
+                    std::string t = "main " + held(checks);
+                    for (size_t b = 0; b < bs.size(); ++b) t += ", slot " + std::to_string(b) + " " + held(bs[b].checks);
+                    if (pool_stash_valid) t += ", stash " + held(pool_stash.checks);
+                    std::fprintf(stderr, "strata parktrace: checkpoints held (count/MiB) before the disk park: %s\n", t.c_str());
+                }
                 disk_park([&](const ConvCheckpoint& c) {
                     return !drops_all && (int64_t) c.ids.size() <= resume && starts_with(c.ids, c.imgs);
                 });
