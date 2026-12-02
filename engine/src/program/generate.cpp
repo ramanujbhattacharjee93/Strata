@@ -24375,6 +24375,8 @@ int main(int argc, char** argv) {
                     const bool move_best = slot_ckpt_move_env() && best != nullptr && !best_lent && !sl.img &&
                                            !best->pinned && ((turn_at > 0 && (int64_t) best->ids.size() == turn_at) ||
                                             (int64_t) best->ids.size() == moved_in);
+                    // (named: a stall from here to the request's end used to be reported as the admission's MTP draft)
+                    strata::core::progress_at("batch admission: the slot's checkpoints");
                     const auto tc3 = Clock::now();
                     auto push_ckpt_copy = [&](const ConvCheckpoint& src_c) {
                         if (ckpt_pool.on()) {   // a copy into a dropped checkpoint's vectors (their pages are in)
@@ -24385,7 +24387,25 @@ int main(int argc, char** argv) {
                             sl.checks.push_back(src_c);
                         }
                     };
-                    if (!sl.img) {
+                    if (!sl.img && !pool_ss.empty()) {
+                        // STRATA_SLOT_POOL: the session itself went to the slot (copy_to_slot renamed it) and the main
+                        // record is dropped at the next request (pool_adopt), so the checkpoints #6533 carries MOVE with
+                        // it instead of being copied: ~120 MB and ~75 ms each, ~0.7 GB of fresh pages for six, written
+                        // just before the next GPU call on a host with ~2 GiB of RAM left
+                        std::vector<size_t> carry;
+                        for (size_t i = 0; i < checks.size(); ++i) {
+                            if (best != nullptr && !best_lent && i == best_at) continue;
+                            const ConvCheckpoint& c = checks[i];
+                            if (best != nullptr && c.ids.size() == best->ids.size()) continue;
+                            if (c.ids.size() < live.size() && std::equal(c.ids.begin(), c.ids.end(), live.begin()))
+                                carry.push_back(i);
+                        }
+                        if (best != nullptr && !best_lent) carry.push_back(best_at);
+                        for (size_t i : carry) sl.checks.push_back(std::move(checks[i]));
+                        if (best != nullptr && best_lent) push_ckpt_copy(*best);   // (another slot keeps it)
+                        std::sort(carry.begin(), carry.end());
+                        for (size_t k = carry.size(); k-- > 0;) checks.erase(checks.begin() + (std::ptrdiff_t) carry[k]);
+                    } else if (!sl.img) {
                         // #6533: carry every checkpoint that prefixes this conversation (not only the longest) so a
                         // branching follow-up that diverges before the final turn can still resume from an earlier
                         // message-boundary or root checkpoint held by the slot.
@@ -24586,6 +24606,8 @@ int main(int argc, char** argv) {
                                          "pool + plan %.3f ms, host staging %.3f ms, commit %.3f ms\n", st,
                                  (long long) v.windows, v.ms_wait / w, v.ms_pool / w, v.ms_host / w, v.ms_commit / w);
                 }
+            // (a synchronous device-to-host copy per layer: the first GPU call after a batch admission's tail)
+            strata::core::progress_at("request: reading the KV streaming counters (a synchronous GPU copy)");
             if (g.n_qsa_layers() > 0 && ss.qsa_states[ss.qsa_primary()].kv_mode == 1) {
                 // KV streaming, cumulative over the process: blocks the selections named vs blocks read from RAM
                 // (this device's owned ordinals; a split's other stages hold theirs)
