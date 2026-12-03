@@ -738,6 +738,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     if(TARGET hip_prefill_rocblas_gemm)
       set_tests_properties(hip_prefill_rocblas_gemm PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     endif()
+    # Looped-adapter math/state parity against an FP64 host oracle (synthetic checkpoint, no model files).
+    if(STRATA_BUILD_TESTS)
+      add_executable(hip_loop_adapter_parity tests/hip/loop_adapter_parity.cpp)
+      target_link_libraries(hip_loop_adapter_parity PRIVATE strata_kernels strata_hip_runtime)
+      add_test(NAME hip_loop_adapter_parity COMMAND hip_loop_adapter_parity)
+      set_tests_properties(hip_loop_adapter_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+    endif()
   endif()
 
   add_executable(dequant_s2_parity src/kernels/dequant_s2_parity.cpp)

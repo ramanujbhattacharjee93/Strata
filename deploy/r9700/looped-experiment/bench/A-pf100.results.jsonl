@@ -1,0 +1,15 @@
+{"ready_after_s": 105.1, "label": "A-pf100", "t": "20:10:26"}
+{"part": "decode", "i": 0, "generated": null, "decode_tok_s": 77.6, "wall_s": 19.8, "label": "A-pf100", "t": "20:10:46"}
+{"part": "decode", "i": 1, "generated": null, "decode_tok_s": 75.9, "wall_s": 19.7, "label": "A-pf100", "t": "20:11:05"}
+{"part": "reason", "i": 0, "ok": true, "got": "130", "want": "130", "completion_tokens": 304, "decode_tok_s": 61.9, "wall_s": 5.4, "finish": "stop", "label": "A-pf100", "t": "20:11:11"}
+{"part": "reason", "i": 1, "ok": true, "got": "3", "want": "3", "completion_tokens": 254, "decode_tok_s": 78.4, "wall_s": 3.6, "finish": "stop", "label": "A-pf100", "t": "20:11:14"}
+{"part": "reason", "i": 2, "ok": true, "got": "1170", "want": "1170", "completion_tokens": 216, "decode_tok_s": 88.2, "wall_s": 2.9, "finish": "stop", "label": "A-pf100", "t": "20:11:17"}
+{"part": "reason", "i": 3, "ok": true, "got": "31/66", "want": "31/66", "completion_tokens": 195, "decode_tok_s": 85.6, "wall_s": 2.8, "finish": "stop", "label": "A-pf100", "t": "20:11:20"}
+{"part": "reason", "i": 4, "ok": true, "got": "505", "want": "505", "completion_tokens": 450, "decode_tok_s": 92.7, "wall_s": 5.3, "finish": "stop", "label": "A-pf100", "t": "20:11:25"}
+{"part": "reason", "i": 5, "ok": true, "got": "89", "want": "89", "completion_tokens": 308, "decode_tok_s": 85.7, "wall_s": 4.1, "finish": "stop", "label": "A-pf100", "t": "20:11:30"}
+{"part": "reason", "i": 6, "ok": true, "got": "45", "want": "45", "completion_tokens": 505, "decode_tok_s": 86.8, "wall_s": 6.3, "finish": "stop", "label": "A-pf100", "t": "20:11:36"}
+{"part": "reason", "i": 7, "ok": true, "got": "204", "want": "204", "completion_tokens": 894, "decode_tok_s": 87.8, "wall_s": 10.9, "finish": "stop", "label": "A-pf100", "t": "20:11:47"}
+{"part": "reason", "i": 8, "ok": true, "got": "25", "want": "25", "completion_tokens": 1963, "decode_tok_s": 86.9, "wall_s": 23.2, "finish": "stop", "label": "A-pf100", "t": "20:12:10"}
+{"part": "reason", "i": 9, "ok": true, "got": "116", "want": "116", "completion_tokens": 693, "decode_tok_s": 82.9, "wall_s": 9.0, "finish": "stop", "label": "A-pf100", "t": "20:12:19"}
+{"part": "reason", "i": 10, "ok": true, "got": "73", "want": "73", "completion_tokens": 1055, "decode_tok_s": 85.8, "wall_s": 12.9, "finish": "stop", "label": "A-pf100", "t": "20:12:32"}
+{"part": "reason_total", "ok": 11, "n": 11, "completion_tokens": 6837, "wall_s": 86.4, "label": "A-pf100", "t": "20:12:32"}

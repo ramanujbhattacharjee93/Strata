@@ -1,0 +1,9 @@
+{"ready_after_s": 105.1, "label": "B-loopbin-noadapter", "t": "18:33:22"}
+{"part": "parity", "i": 0, "sha": "853a256e41d07194", "generated": null, "completion_tokens": 233, "decode_tok_s": 71.1, "head": "We need to respond to user: \"Explain in three paragraphs why the sky is blue.\" Need final answer three paragraphs. Simple. Ensure exactly three paragraphs. Expl", "label": "B-loopbin-noadapter", "t": "18:33:26"}
+{"part": "parity", "i": 1, "sha": "c1fbe5a6ecbf6ffb", "generated": null, "completion_tokens": 300, "decode_tok_s": 72.8, "head": "We need answer user: \"Write a Python function that returns the n-th prime, with a short docstring.\" Need provide code likely concise. Need final answer only. Ne", "label": "B-loopbin-noadapter", "t": "18:33:30"}
+{"part": "parity", "i": 2, "sha": "2229d7a107c97431", "generated": null, "completion_tokens": 167, "decode_tok_s": 77.3, "head": "We need answer user: \"List five differences between TCP and UDP.\" Simple. Need final concise but enough. Ensure five differences. Could include connection-orien", "label": "B-loopbin-noadapter", "t": "18:33:33"}
+{"part": "prefill", "words": 1500, "prompt_read": 7674, "prompt_s": 2.61, "prefill_tok_s": 2936.1, "decode_tok_s_longctx": 71.5, "generated": null, "label": "B-loopbin-noadapter", "t": "18:33:38"}
+{"part": "prefill", "words": 16000, "prompt_read": 80953, "prompt_s": 22.5, "prefill_tok_s": 3598.3, "decode_tok_s_longctx": 85.1, "generated": null, "label": "B-loopbin-noadapter", "t": "18:34:04"}
+{"part": "prefill", "words": 16000, "prompt_read": 81029, "prompt_s": 24.51, "prefill_tok_s": 3305.9, "decode_tok_s_longctx": 87.0, "generated": null, "label": "B-loopbin-noadapter", "t": "18:34:32"}
+{"part": "decode", "i": 0, "generated": null, "decode_tok_s": 78.4, "wall_s": 20.2, "label": "B-loopbin-noadapter", "t": "18:34:52"}
+{"part": "decode", "i": 1, "generated": null, "decode_tok_s": 79.0, "wall_s": 18.9, "label": "B-loopbin-noadapter", "t": "18:35:11"}

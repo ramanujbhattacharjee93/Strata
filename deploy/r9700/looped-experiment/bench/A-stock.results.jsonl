@@ -1,0 +1,21 @@
+{"ready_after_s": 108.0, "label": "A-stock", "t": "18:28:08"}
+{"part": "parity", "i": 0, "sha": "853a256e41d07194", "generated": null, "completion_tokens": 233, "decode_tok_s": 71.3, "head": "We need to respond to user: \"Explain in three paragraphs why the sky is blue.\" Need final answer three paragraphs. Simple. Ensure exactly three paragraphs. Expl", "label": "A-stock", "t": "18:28:12"}
+{"part": "parity", "i": 1, "sha": "c1fbe5a6ecbf6ffb", "generated": null, "completion_tokens": 300, "decode_tok_s": 72.6, "head": "We need answer user: \"Write a Python function that returns the n-th prime, with a short docstring.\" Need provide code likely concise. Need final answer only. Ne", "label": "A-stock", "t": "18:28:17"}
+{"part": "parity", "i": 2, "sha": "2229d7a107c97431", "generated": null, "completion_tokens": 167, "decode_tok_s": 77.4, "head": "We need answer user: \"List five differences between TCP and UDP.\" Simple. Need final concise but enough. Ensure five differences. Could include connection-orien", "label": "A-stock", "t": "18:28:20"}
+{"part": "prefill", "words": 1500, "prompt_read": 7674, "prompt_s": 2.6, "prefill_tok_s": 2946.8, "decode_tok_s_longctx": 71.7, "generated": null, "label": "A-stock", "t": "18:28:25"}
+{"part": "prefill", "words": 16000, "prompt_read": 80953, "prompt_s": 22.44, "prefill_tok_s": 3606.9, "decode_tok_s_longctx": 85.3, "generated": null, "label": "A-stock", "t": "18:28:51"}
+{"part": "prefill", "words": 16000, "prompt_read": 81029, "prompt_s": 24.49, "prefill_tok_s": 3308.6, "decode_tok_s_longctx": 87.1, "generated": null, "label": "A-stock", "t": "18:29:18"}
+{"part": "decode", "i": 0, "generated": null, "decode_tok_s": 76.0, "wall_s": 20.6, "label": "A-stock", "t": "18:29:39"}
+{"part": "decode", "i": 1, "generated": null, "decode_tok_s": 82.8, "wall_s": 18.2, "label": "A-stock", "t": "18:29:57"}
+{"part": "reason", "i": 0, "ok": true, "got": "130", "want": "130", "completion_tokens": 294, "decode_tok_s": 63.1, "wall_s": 5.1, "finish": "stop", "label": "A-stock", "t": "18:30:02"}
+{"part": "reason", "i": 1, "ok": true, "got": "3", "want": "3", "completion_tokens": 233, "decode_tok_s": 78.6, "wall_s": 3.4, "finish": "stop", "label": "A-stock", "t": "18:30:05"}
+{"part": "reason", "i": 2, "ok": true, "got": "1170", "want": "1170", "completion_tokens": 213, "decode_tok_s": 76.9, "wall_s": 3.3, "finish": "stop", "label": "A-stock", "t": "18:30:09"}
+{"part": "reason", "i": 3, "ok": true, "got": "31/66", "want": "31/66", "completion_tokens": 194, "decode_tok_s": 79.4, "wall_s": 3.0, "finish": "stop", "label": "A-stock", "t": "18:30:12"}
+{"part": "reason", "i": 4, "ok": true, "got": "505", "want": "505", "completion_tokens": 450, "decode_tok_s": 88.4, "wall_s": 5.6, "finish": "stop", "label": "A-stock", "t": "18:30:17"}
+{"part": "reason", "i": 5, "ok": true, "got": "89", "want": "89", "completion_tokens": 270, "decode_tok_s": 89.0, "wall_s": 3.6, "finish": "stop", "label": "A-stock", "t": "18:30:21"}
+{"part": "reason", "i": 6, "ok": true, "got": "45", "want": "45", "completion_tokens": 505, "decode_tok_s": 87.4, "wall_s": 6.3, "finish": "stop", "label": "A-stock", "t": "18:30:27"}
+{"part": "reason", "i": 7, "ok": true, "got": "204", "want": "204", "completion_tokens": 1034, "decode_tok_s": 82.5, "wall_s": 13.2, "finish": "stop", "label": "A-stock", "t": "18:30:41"}
+{"part": "reason", "i": 8, "ok": true, "got": "25", "want": "25", "completion_tokens": 1426, "decode_tok_s": 85.6, "wall_s": 17.2, "finish": "stop", "label": "A-stock", "t": "18:30:58"}
+{"part": "reason", "i": 9, "ok": true, "got": "116", "want": "116", "completion_tokens": 761, "decode_tok_s": 86.0, "wall_s": 9.4, "finish": "stop", "label": "A-stock", "t": "18:31:07"}
+{"part": "reason", "i": 10, "ok": true, "got": "73", "want": "73", "completion_tokens": 1096, "decode_tok_s": 88.7, "wall_s": 13.0, "finish": "stop", "label": "A-stock", "t": "18:31:20"}
+{"part": "reason_total", "ok": 11, "n": 11, "completion_tokens": 6476, "wall_s": 83.1, "label": "A-stock", "t": "18:31:20"}
