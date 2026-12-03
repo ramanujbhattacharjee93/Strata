@@ -27,3 +27,14 @@ Rollback: remove the drop-in, `systemctl --user daemon-reload`, restart strata-r
 66 read back, 100 vs ~57 requests in 15 min. Idle-slot checkpoint trim (STRATA_IDLE_SLOT_CKPTS, 361ec04) and
 --prompt-cache 3 were measured and left off: no slot held checkpoints at park time, so they freed nothing useful.
 Production binary is 54714ca (the slot admission moves checkpoints instead of copying them: 1.3 ms vs 156 ms median).
+
+2026-12-02: the model is ISTA-DASLab's GSQ-RCO **IQ3_S** (Qwen3.8-Flash-Next-GSQ-RCO-GGUF, revision ed59f920; 3.50 bpw,
+54.8 GB of weights + the 28.8 GB n-gram shard, both SHA-256 checked against setup.py's ISTA_FILES). Run args:
+`--pack packs/gsq-rco-iq3_s --native <shard 1> --ple-gguf <shard 2>`, tokenizer from the pack (`tools/iq_pack.py --gguf
+<shard 1>`). The config file name and `model_name` are unchanged so LiteLLM routes keep working.
+Measured on production (3 slots, vision on), combined decode tok/s: 84.6 / 112.7 / 130.3 at 1/2/3 streams (UD-IQ4_XS:
+76 / 99 / 116); 45K prompts 3,107-3,466 tok/s; lowest MemAvailable 13.7 GiB under the 3-stream test (was under 1 GiB);
+0 stalls. 4 slots: 132.6 combined (no gain; decode is GPU-bound, ~0.42 ms of GPU work per layer pass), so 3 stay.
+Published quality: matches or beats BF16 on AIME25 / GPQA-Diamond / LCB v6. IQ3_XXS was faster (91.6 / 116.9 / 134.0)
+at 99.4% of BF16; IQ3_S was chosen for quality. The old UD-IQ4_XS is archived off-host (valhalla
+/srv/data/llm-archive, SHA256SUMS); rollback = restore it and the config from Strata-up/backups/quant-switch-*.
