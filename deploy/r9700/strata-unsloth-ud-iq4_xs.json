@@ -35,7 +35,7 @@
   "--lookup-chain",
   "3",
   "--conversation-cache-mib",
-  "0",
+  "6144",
   "--conversation-spill-mib",
   "0",
   "--conversation-disk",
@@ -45,7 +45,7 @@
   "--vram-reserve-mib",
   "400",
   "--conversation-cache-min-free-mib",
-  "512"
+  "2048"
  ],
  "cwd": "/home/rambhatt/.local/opt/Strata-up",
  "tokenizer": "/srv/LLM/Strata-data/packs/gsq-rco-iq3_s/tokenizer",

@@ -38,3 +38,11 @@ Measured on production (3 slots, vision on), combined decode tok/s: 84.6 / 112.7
 Published quality: matches or beats BF16 on AIME25 / GPQA-Diamond / LCB v6. IQ3_XXS was faster (91.6 / 116.9 / 134.0)
 at 99.4% of BF16; IQ3_S was chosen for quality. The old UD-IQ4_XS is archived off-host (valhalla
 /srv/data/llm-archive, SHA256SUMS); rollback = restore it and the config from Strata-up/backups/quant-switch-*.
+
+2026-12-02 (later): RAM conversation tier on: `--conversation-cache-mib 6144`, `--conversation-cache-min-free-mib 2048`
+(the disk tier stays as overflow). The service's `MemoryMax=59G` (a `systemctl set-property` drop-in in
+~/.config/systemd/user.control) was removed (`MemoryMax=infinity`; `MemorySwapMax=8G` stays): under any cgroup cap the
+page cache fills the group to the cap and the engine credits back only inactive_file, so it saw ~1.6 GiB "available"
+while the host had ~13 GiB, refusing parks. Measured: two ~7.6K-token conversations alternating park in 128-150 ms (RAM)
+and come back in 36-38 ms (turn 0.4-1.1 s vs 3.3-3.7 s cold). The autostart drop-in's ExecStartPre now waits for the
+IQ3_S shard 1 (it named the deleted UD-IQ4_XS file and timed out the start once).
