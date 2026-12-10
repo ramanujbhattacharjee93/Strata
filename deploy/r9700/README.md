@@ -39,6 +39,16 @@ Published quality: matches or beats BF16 on AIME25 / GPQA-Diamond / LCB v6. IQ3_
 at 99.4% of BF16; IQ3_S was chosen for quality. The old UD-IQ4_XS is archived off-host (valhalla
 /srv/data/llm-archive, SHA256SUMS); rollback = restore it and the config from Strata-up/backups/quant-switch-*.
 
+2026-12-09 (later): `--kv-resident 8192` (was 20480). Each QSA layer keeps 8,192 cells in VRAM and the
+whole K/V stays in pinned RAM (3.09 GiB per slot, unchanged); the engine's real floor is 4,096 (core/layer.cpp
+qsa_kv_resident_min; the --help text still says 20480). The selection reads at most indexer top_k 2048 cells per row.
+Same test as the quant A/B (3 x 64K prompts, 4K out, 3 slots): combined decode 115.6 vs 115.5 tok/s, 42.1 vs 41.5
+ms/window, prefill 3,615 / 2,888 vs 3,638 / ~2,900 tok/s, KV block reads served from VRAM 97.6%, lowest MemAvailable
+12.6 vs 11.8 GiB: equal speed. It frees ~0.14 GiB per slot session (0.80 -> 0.66 GiB), which went to the expert cache
+(12,247 -> 12,475 slots). A 4-slot run at 8192 measured 117.2 tok/s combined (no throughput gain over 3 slots, ~29 vs
+~38.5 tok/s per user, lowest MemAvailable 7.9 GiB), so production stays at 3 slots. Rollback: restore the config from
+`backups/kv-resident-20261209T184234`.
+
 2026-12-09: the model is Unsloth's **UD-IQ3_XXS** (Qwen3.8-Flash-Next-GGUF, revision d9620119, Dynamic v3.1; 4 shards,
 83.6 GB incl. Unsloth's IQ4_NL n-gram table in shard 4; all SHA-256 checked against setup.py's UNSLOTH_V31_SHARDS). Run args:
 `--pack packs/unsloth-ud-iq3_xxs --native <shard 1>` (no --ple-gguf: the engine finds shard 4), pack from `tools/iq_pack.py
