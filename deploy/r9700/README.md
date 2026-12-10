@@ -39,6 +39,16 @@ Published quality: matches or beats BF16 on AIME25 / GPQA-Diamond / LCB v6. IQ3_
 at 99.4% of BF16; IQ3_S was chosen for quality. The old UD-IQ4_XS is archived off-host (valhalla
 /srv/data/llm-archive, SHA256SUMS); rollback = restore it and the config from Strata-up/backups/quant-switch-*.
 
+2026-12-09: the model is Unsloth's **UD-IQ3_XXS** (Qwen3.8-Flash-Next-GGUF, revision d9620119, Dynamic v3.1; 4 shards,
+83.6 GB incl. Unsloth's IQ4_NL n-gram table in shard 4; all SHA-256 checked against setup.py's UNSLOTH_V31_SHARDS). Run args:
+`--pack packs/unsloth-ud-iq3_xxs --native <shard 1>` (no --ple-gguf: the engine finds shard 4), pack from `tools/iq_pack.py
+--gguf <shard 1> --compat-bf16`. The autostart ExecStartPre now waits for shard 4. A/B against GSQ-RCO IQ3_S on this
+host, same tests: 64K 1-stream prefill 3,656 vs 3,673 tok/s, decode 88-90 vs 90-91, 3x64K combined decode 115.8 vs
+115.5 tok/s (41.5 ms/window both), lowest MemAvailable 12.0 vs 11.8 GiB, 0 crashes; i.e. equal speed. Chosen for quality:
+Unsloth's published 12-benchmark recovery 99.9% vs 99.0% for GSQ IQ3_S. GSQ IQ3_S was deleted from HomeGPU (not archived);
+rollback = re-download ISTA-DASLab IQ3_S rev ed59f920 + `iq_pack.py`, and restore the config from
+`backups/quant-switch-20261209T160628`.
+
 2026-12-02 (later): RAM conversation tier on: `--conversation-cache-mib 6144`, `--conversation-cache-min-free-mib 2048`
 (the disk tier stays as overflow). The service's `MemoryMax=59G` (a `systemctl set-property` drop-in in
 ~/.config/systemd/user.control) was removed (`MemoryMax=infinity`; `MemorySwapMax=8G` stays): under any cgroup cap the
