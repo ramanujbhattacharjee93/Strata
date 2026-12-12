@@ -14678,6 +14678,7 @@ int main(int argc, char** argv) {
             uint64_t bytes = 0, used = 0;
         };
         std::vector<DiskParked> disk_parked;
+        std::string disk_pinned;   // --conversation-disk-share-root: the file a request borrows, kept on disk until it is read
         uint64_t disk_bytes = 0, disk_clock = 0, disk_seq = 0;
         const uint64_t disk_budget = (uint64_t) o.conversation_disk_gib << 30;
         const std::string disk_stamp = std::to_string((long long) (std::chrono::system_clock::now().time_since_epoch().count() % 1000000007));
@@ -14770,8 +14771,9 @@ int main(int argc, char** argv) {
             }
             for (size_t i = 0; i < disk_parked.size();) {   // the same conversation a turn back: superseded
                 const DiskParked& d = disk_parked[i];
-                if ((d.cvec == cvec_cached && d.ids.size() < live.size() && std::equal(d.ids.begin(), d.ids.end(), live.begin())) ||
-                    (o.conversation_disk_rewrite_tokens > 0 && restorable(d) > 0))   // (an older park of this conversation)
+                if (d.path != disk_pinned &&
+                    ((d.cvec == cvec_cached && d.ids.size() < live.size() && std::equal(d.ids.begin(), d.ids.end(), live.begin())) ||
+                     (o.conversation_disk_rewrite_tokens > 0 && restorable(d) > 0)))   // (an older park of this conversation)
                     disk_remove(i);
                 else
                     ++i;
@@ -14913,9 +14915,11 @@ int main(int argc, char** argv) {
                 disk_bytes += bytes;
                 size_t evicted = 0;
                 while (disk_bytes > disk_budget && !disk_parked.empty()) {   // the least recently used first
-                    size_t v = 0;
-                    for (size_t i = 1; i < disk_parked.size(); ++i)
-                        if (disk_parked[i].used < disk_parked[v].used) v = i;
+                    size_t v = disk_parked.size();
+                    for (size_t i = 0; i < disk_parked.size(); ++i)
+                        if (disk_parked[i].path != disk_pinned && (v == disk_parked.size() || disk_parked[i].used < disk_parked[v].used))
+                            v = i;
+                    if (v == disk_parked.size()) break;   // only the borrowed file is left: over the budget until its read
                     disk_remove(v);
                     ++evicted;
                 }
@@ -14973,6 +14977,7 @@ int main(int argc, char** argv) {
             disk_parked[(size_t) i].used = ++disk_clock;
             taken.emplace(disk_parked[(size_t) i]);
             taken->keep = true;
+            disk_pinned = taken->path;
             strata::core::SavedConversation head;
             head.live.ids = taken->ids;
             head.cvec = taken->cvec;
@@ -15041,7 +15046,14 @@ int main(int argc, char** argv) {
             strata::core::progress_at("request");
             strata::core::progress_allow(0);
             std::error_code ec;
-            if (!d.keep) std::filesystem::remove(d.path, ec);
+            if (!d.keep) {
+                std::filesystem::remove(d.path, ec);
+            } else {
+                disk_pinned.clear();
+                if (!ok)   // a borrowed file that does not read back goes as a taken one would, so it is not picked again
+                    for (size_t i = 0; i < disk_parked.size(); ++i)
+                        if (disk_parked[i].path == d.path) { disk_remove(i); break; }
+            }
             if (ok)
                 std::fprintf(stderr, "strata serve: conversation disk: read %zu tokens back in %.0f ms%s; %zu on disk\n",
                              d.ids.size(), std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
@@ -20393,6 +20405,7 @@ int main(int argc, char** argv) {
                           conversations.borrows(parked);
             if (!from_ssd && parked.tokens > std::max(resume, slot_tokens) && !borrow)
                 incoming.emplace(conversations.take(parked.index));
+            disk_pinned.clear();   // (a borrow pins its file from here to its read)
             if (!incoming && !borrow && disk_on && req_imgs.empty()) {   // --conversation-disk: a parked file holds more of it
                 const auto dm = disk_best(ids, want_cvec);
                 if (dm.index >= 0 && dm.tokens > std::max({resume, slot_tokens, parked.tokens})) {
@@ -20472,6 +20485,7 @@ int main(int argc, char** argv) {
             if (disk_in && !incoming) {   // --conversation-disk: the picked file is not restored after all
                 std::error_code ec;
                 if (!disk_in->keep) std::filesystem::remove(disk_in->path, ec);
+                else disk_pinned.clear();
                 std::fprintf(stderr, "strata serve: conversation disk: %zu tokens not read back; the prompt is read\n",
                              disk_in->ids.size());
                 disk_in.reset();
