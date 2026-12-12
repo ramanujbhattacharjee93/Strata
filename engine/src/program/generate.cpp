@@ -1145,6 +1145,10 @@ struct Options {
     /// it back and then the missing tail.  The SSD write (seconds for a long conversation, on the request's critical path) and
     /// its wear are skipped for the price of re-reading at most N tokens if the conversation is ever read back from the disk.
     int64_t conversation_disk_rewrite_tokens = 0;
+    /// --conversation-disk-share-root (opt-in): a parked file also keeps its conversation's shortest checkpoint (the end of the
+    /// system prompt), and a request that matches a file only up to a checkpoint short of the file's deepest one - another chat
+    /// with the same system prompt - reads it without taking it: the file stays for its own conversation.
+    bool conversation_disk_share_root = false;
     /// --serve: also keep a checkpoint every N freshly read prompt tokens (0 = only at the last turn boundary)
     int64_t prompt_cache_every = 16384;
     bool prompt_cache_tail = false;   // optional extra checkpoint at an existing near-tail chunk boundary
@@ -1341,6 +1345,8 @@ void usage() {
                  "  --conversation-disk-min-tokens N  park only conversations of at least N tokens (default 4096)\n"
                  "  --conversation-disk-rewrite-tokens N  keep a parked file that is a start of the conversation at most\n"
                  "                       N tokens shorter instead of writing it again (default 0: always rewrite)\n"
+                 "  --conversation-disk-share-root  a parked file also keeps the system prompt's checkpoint, and another chat\n"
+                 "                       that starts the same way reads it from the file without taking the file\n"
                  "  --vram-elastic       --serve (#533, opt-in, NVIDIA): the expert cache in segments (--vram-segment-mib,\n"
                  "                       default 512), so the command `VRAM <reserve_mib>` (the server's POST /v1/vram) can\n"
                  "                       give VRAM back to other programs between requests and take it back later\n"
@@ -4104,6 +4110,7 @@ int main(int argc, char** argv) {
             o.conversation_disk_gib = std::max<int64_t>(1, std::atoll(next("--conversation-disk-gib")));
         else if (a == "--conversation-disk-min-tokens")
             o.conversation_disk_min_tokens = std::max<int64_t>(0, std::atoll(next("--conversation-disk-min-tokens")));
+        else if (a == "--conversation-disk-share-root") o.conversation_disk_share_root = true;
         else if (a == "--conversation-disk-rewrite-tokens")
             o.conversation_disk_rewrite_tokens = std::max<int64_t>(0, std::atoll(next("--conversation-disk-rewrite-tokens")));
         else if (a == "--prompt-cache") o.prompt_cache = std::max(0, std::atoi(next("--prompt-cache")));
@@ -14666,6 +14673,7 @@ int main(int argc, char** argv) {
             std::string path;
             std::vector<int32_t> ids;
             std::vector<std::vector<int32_t>> checks;   // the saved checkpoints' tokens (text only)
+            bool keep = false;   // --conversation-disk-share-root: a borrowed copy - the file stays after the read
             bool cvec = true;
             uint64_t bytes = 0, used = 0;
         };
@@ -14850,6 +14858,17 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "strata serve: conversation disk: %s; not parked\n", e.c_str());
                     return;
                 }
+                if (!moved && o.conversation_disk_share_root && disk_checks.size() == 1) {
+                    // the chain's shortest checkpoint too (its root: the end of the system prompt), so a new chat that starts
+                    // the same way can read the file up to there (best effort: without RAM for the copy the file has one)
+                    const ConvCheckpoint* root = nullptr;
+                    for (const ConvCheckpoint& c : checks)
+                        if (c.stage_parts.empty() && c.imgs.empty() && !c.ids.empty() && c.ids.size() < disk_checks[0].ids.size() &&
+                            std::equal(c.ids.begin(), c.ids.end(), live.begin()) && (root == nullptr || c.ids.size() < root->ids.size()))
+                            root = &c;
+                    std::string why;
+                    if (root != nullptr && disk_admit(2 * root->bytes(), why)) disk_checks.insert(disk_checks.begin(), *root);
+                }
                 static const std::vector<ConvCheckpoint> no_checks;
                 const strata::core::ConversationView view{live, live_imgs, moved ? no_checks : disk_checks, cvec_cached};
                 strata::core::SavedConversation meta;
@@ -14911,7 +14930,7 @@ int main(int argc, char** argv) {
                 std::filesystem::remove(path, ec);
             }
         };
-        struct DiskMatch { int index = -1; int64_t tokens = 0; bool live = false; };
+        struct DiskMatch { int index = -1; int64_t tokens = 0; bool live = false; bool shallow = false; };
         auto disk_best = [&](const std::vector<int64_t>& p, bool cvec) -> DiskMatch {
             DiskMatch m;
             const int64_t n = (int64_t) p.size();
@@ -14932,6 +14951,9 @@ int main(int argc, char** argv) {
                     if (b > m.tokens) m = {i, b, false};
                 }
             }
+            if (m.index >= 0 && !m.live)   // the request leaves the file before its deepest checkpoint: another conversation
+                for (const auto& c : disk_parked[(size_t) m.index].checks)
+                    if ((int64_t) c.size() > m.tokens) m.shallow = true;
             return m;
         };
         // Entry i leaves the list for this request (`taken`): `incoming` gets a placeholder of its tokens only, so the request
@@ -14940,6 +14962,17 @@ int main(int argc, char** argv) {
             taken.emplace(std::move(disk_parked[(size_t) i]));
             disk_parked.erase(disk_parked.begin() + i);
             disk_bytes -= std::min(disk_bytes, taken->bytes);
+            strata::core::SavedConversation head;
+            head.live.ids = taken->ids;
+            head.cvec = taken->cvec;
+            incoming.emplace(std::move(head));
+        };
+        // --conversation-disk-share-root: entry i is read for this request but stays in the list (and on disk) for its own
+        // conversation; the copy says so (`keep`)
+        auto disk_borrow = [&](int i, std::optional<strata::core::SavedConversation>& incoming, std::optional<DiskParked>& taken) {
+            disk_parked[(size_t) i].used = ++disk_clock;
+            taken.emplace(disk_parked[(size_t) i]);
+            taken->keep = true;
             strata::core::SavedConversation head;
             head.live.ids = taken->ids;
             head.cvec = taken->cvec;
@@ -15008,11 +15041,11 @@ int main(int argc, char** argv) {
             strata::core::progress_at("request");
             strata::core::progress_allow(0);
             std::error_code ec;
-            std::filesystem::remove(d.path, ec);
+            if (!d.keep) std::filesystem::remove(d.path, ec);
             if (ok)
-                std::fprintf(stderr, "strata serve: conversation disk: read %zu tokens back in %.0f ms; %zu on disk\n",
+                std::fprintf(stderr, "strata serve: conversation disk: read %zu tokens back in %.0f ms%s; %zu on disk\n",
                              d.ids.size(), std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
-                             disk_parked.size());
+                             d.keep ? " (borrowed for its start: the file stays)" : "", disk_parked.size());
             else
                 std::fprintf(stderr, "strata serve: conversation disk: could not read %zu tokens back (%s); the prompt is read\n",
                              d.ids.size(), e.c_str());
@@ -20363,7 +20396,10 @@ int main(int argc, char** argv) {
             if (!incoming && !borrow && disk_on && req_imgs.empty()) {   // --conversation-disk: a parked file holds more of it
                 const auto dm = disk_best(ids, want_cvec);
                 if (dm.index >= 0 && dm.tokens > std::max({resume, slot_tokens, parked.tokens})) {
-                    disk_pick(dm.index, incoming, disk_in);
+                    if (o.conversation_disk_share_root && dm.shallow)
+                        disk_borrow(dm.index, incoming, disk_in);
+                    else
+                        disk_pick(dm.index, incoming, disk_in);
                     taken = strata::core::ConversationCache::Match{SIZE_MAX, dm.tokens, dm.live, 0};
                     from_ssd = true;   // (as an SSD tier image: not the RAM tier's, so no exchange with it)
                 }
@@ -20435,7 +20471,7 @@ int main(int argc, char** argv) {
             }
             if (disk_in && !incoming) {   // --conversation-disk: the picked file is not restored after all
                 std::error_code ec;
-                std::filesystem::remove(disk_in->path, ec);
+                if (!disk_in->keep) std::filesystem::remove(disk_in->path, ec);
                 std::fprintf(stderr, "strata serve: conversation disk: %zu tokens not read back; the prompt is read\n",
                              disk_in->ids.size());
                 disk_in.reset();
