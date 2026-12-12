@@ -1140,6 +1140,11 @@ struct Options {
     std::string conversation_disk;
     int64_t conversation_disk_gib = 32;
     int64_t conversation_disk_min_tokens = 4096;
+    /// --conversation-disk-rewrite-tokens N (opt-in, 0 = off): a conversation whose parked file is a start of it at most N tokens
+    /// shorter is not written again - the file stays (most recently used) and a request that continues the conversation reads
+    /// it back and then the missing tail.  The SSD write (seconds for a long conversation, on the request's critical path) and
+    /// its wear are skipped for the price of re-reading at most N tokens if the conversation is ever read back from the disk.
+    int64_t conversation_disk_rewrite_tokens = 0;
     /// --serve: also keep a checkpoint every N freshly read prompt tokens (0 = only at the last turn boundary)
     int64_t prompt_cache_every = 16384;
     bool prompt_cache_tail = false;   // optional extra checkpoint at an existing near-tail chunk boundary
@@ -1334,6 +1339,8 @@ void usage() {
                  "                       written to DIR (as SAVE writes it) and read back when a request continues it\n"
                  "  --conversation-disk-gib N  the files' total in DIR (default 32; the least recently used go)\n"
                  "  --conversation-disk-min-tokens N  park only conversations of at least N tokens (default 4096)\n"
+                 "  --conversation-disk-rewrite-tokens N  keep a parked file that is a start of the conversation at most\n"
+                 "                       N tokens shorter instead of writing it again (default 0: always rewrite)\n"
                  "  --vram-elastic       --serve (#533, opt-in, NVIDIA): the expert cache in segments (--vram-segment-mib,\n"
                  "                       default 512), so the command `VRAM <reserve_mib>` (the server's POST /v1/vram) can\n"
                  "                       give VRAM back to other programs between requests and take it back later\n"
@@ -4097,6 +4104,8 @@ int main(int argc, char** argv) {
             o.conversation_disk_gib = std::max<int64_t>(1, std::atoll(next("--conversation-disk-gib")));
         else if (a == "--conversation-disk-min-tokens")
             o.conversation_disk_min_tokens = std::max<int64_t>(0, std::atoll(next("--conversation-disk-min-tokens")));
+        else if (a == "--conversation-disk-rewrite-tokens")
+            o.conversation_disk_rewrite_tokens = std::max<int64_t>(0, std::atoll(next("--conversation-disk-rewrite-tokens")));
         else if (a == "--prompt-cache") o.prompt_cache = std::max(0, std::atoi(next("--prompt-cache")));
         else if (a == "--conversation-cache-swap-block-mib") {
             const std::string value = next(a.c_str());
@@ -14687,9 +14696,9 @@ int main(int argc, char** argv) {
                 disk_on = false;
             } else {
                 std::fprintf(stderr, "strata serve: conversation disk: %s, up to %lld GiB, conversations of %lld tokens or "
-                                     "more (%zu stale file%s removed)\n", o.conversation_disk.c_str(),
-                             (long long) o.conversation_disk_gib, (long long) o.conversation_disk_min_tokens, stale,
-                             stale == 1 ? "" : "s");
+                                     "more, rewrite after %lld new tokens (%zu stale file%s removed)\n", o.conversation_disk.c_str(),
+                             (long long) o.conversation_disk_gib, (long long) o.conversation_disk_min_tokens,
+                             (long long) o.conversation_disk_rewrite_tokens, stale, stale == 1 ? "" : "s");
             }
         }
         auto disk_remove = [&](size_t i) {
@@ -14721,6 +14730,21 @@ int main(int argc, char** argv) {
                 return;
             for (DiskParked& d : disk_parked)
                 if (d.cvec == cvec_cached && d.ids == live) { d.used = ++disk_clock; return; }   // already there
+            if (o.conversation_disk_rewrite_tokens > 0) {   // a recent enough start of it is there: keep that file
+                DiskParked* best = nullptr;
+                for (DiskParked& d : disk_parked)
+                    if (d.cvec == cvec_cached && d.ids.size() < live.size() &&
+                        (int64_t) (live.size() - d.ids.size()) <= o.conversation_disk_rewrite_tokens &&
+                        std::equal(d.ids.begin(), d.ids.end(), live.begin()) && (best == nullptr || d.ids.size() > best->ids.size()))
+                        best = &d;
+                if (best != nullptr) {
+                    best->used = ++disk_clock;
+                    std::fprintf(stderr, "strata serve: conversation disk: kept the parked %zu-token start of this %zu-token "
+                                         "conversation (%zu tokens behind); not written again\n",
+                                 best->ids.size(), live.size(), live.size() - best->ids.size());
+                    return;
+                }
+            }
             for (size_t i = 0; i < disk_parked.size();) {   // the same conversation a turn back: superseded
                 const DiskParked& d = disk_parked[i];
                 if (d.cvec == cvec_cached && d.ids.size() < live.size() && std::equal(d.ids.begin(), d.ids.end(), live.begin()))
