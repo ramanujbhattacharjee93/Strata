@@ -87,3 +87,13 @@ check) also uses the file's saved checkpoint, counted only past the first user t
 chats written separately, returns restored from RAM in 104-112 ms; cold 45K 3,110 tok/s (first after start), 67K 3,305.
 Rollback: restore backups/diskckpt-20261212T115222/strata-unsloth-ud-iq4_xs.json (the previous bin/strata-diskdelta)
 or backups/diskdelta-20261211T221120/ (bin/strata), then restart strata-r9700.
+
+2026-12-12 (15:29): binary bin/strata-diskroot (babef72a), `--conversation-cache-slots 8` and
+`--conversation-disk-share-root`. With 4 RAM slots Hindsight's one-shot calls cycled the parked conversations and new Hermes
+chats read their ~19K-token start again (7 s; Dec 12 13:07 and 13:55). Now a parked file also keeps the chain's shortest
+checkpoint (the system prompt) and a chat that matches a file only up to it borrows the file (it stays; pinned against the
+outgoing park's eviction until read; a failed borrowed read drops it). Synthetic check: H1 evicted from RAM by 14 fillers,
+then a new chat with the same 17.9K-token system prompt: "read 18748 tokens back in 899 ms (borrowed for its start: the
+file stays)", 17,892 reused, 1.4 s instead of ~7 s; back to H1 restored from its own file (18,816 reused). Prefill, park time
+excluded: 3,384-3,394 tok/s (67K), ~3,090 for the first large prompt after other load (same pattern on every build today).
+Rollback: restore backups/diskroot-20261212T152842/strata-unsloth-ud-iq4_xs.json (bin/strata-diskckpt), restart.

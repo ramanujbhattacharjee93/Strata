@@ -8,14 +8,15 @@
  ],
  "rocm": "/opt/rocm/core-10.1",
  "build": "cmake -S engine -B build-r9700-diskdelta -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF -DSTRATA_ENABLE_SYCL=OFF -DCMAKE_HIP_ARCHITECTURES=gfx1201 -DGPU_TARGETS=gfx1201 -DSTRATA_BUILD_TESTS=OFF && cmake --build build-r9700-diskdelta --target strata (HIPFLAGS=--rocm-path=/opt/rocm/core-10.1 --rocm-device-lib-path=/opt/rocm/core-10.1/lib/llvm/amdgcn/bitcode)",
- "binary": "bin/strata-diskckpt",
- "binary_sha256": "43d7102345d04e369b56b9ddd809cb3c4d83073b5f4b388557f89e401f02f8c8",
+ "binary": "bin/strata-diskroot",
+ "binary_sha256": "50411aa438b5756b8b97e31d2b1920fbc5814ccd1d2a9ecc7c2748158abb8e41",
  "local_patches": [
   "slot-pool (STRATA_SLOT_POOL)",
   "conversation-disk (+ checkpoint release at park, streamed read-back)",
   "STRATA_HC_Q8=2 alias",
   "decode fusions STRATA_FZ_PAIR/ROUTE/NOPCIE",
-  "--conversation-disk-rewrite-tokens (keep a parked file that restores all but N tokens, via its tokens or saved checkpoint)"
+  "--conversation-disk-rewrite-tokens (keep a parked file that restores all but N tokens, via its tokens or saved checkpoint)",
+  "--conversation-disk-share-root (a parked file keeps the system-prompt checkpoint; another chat borrows it without taking the file)"
  ],
- "source_commit": "795394a7"
+ "source_commit": "babef72a (engine tree identical to the built 920d75e5)"
 }
