@@ -1,5 +1,5 @@
 {
- "exe": "/home/rambhatt/.local/opt/Strata-up/bin/strata",
+ "exe": "/home/rambhatt/.local/opt/Strata-up/bin/strata-diskdelta",
  "args": [
   "--pack",
   "/srv/LLM/Strata-data/packs/unsloth-ud-iq3_xxs",
@@ -43,7 +43,9 @@
   "--vram-reserve-mib",
   "400",
   "--conversation-cache-min-free-mib",
-  "2048"
+  "2048",
+  "--conversation-disk-rewrite-tokens",
+  "4096"
  ],
  "cwd": "/home/rambhatt/.local/opt/Strata-up",
  "tokenizer": "/srv/LLM/Strata-data/packs/unsloth-ud-iq3_xxs/tokenizer",

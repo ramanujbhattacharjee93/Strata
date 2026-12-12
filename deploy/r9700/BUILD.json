@@ -7,14 +7,15 @@
   "gfx1201"
  ],
  "rocm": "/opt/rocm/core-10.1",
- "build": "cmake -S engine -B build-r9700 -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF -DSTRATA_ENABLE_SYCL=OFF -DCMAKE_HIP_ARCHITECTURES=gfx1201 -DGPU_TARGETS=gfx1201 -DSTRATA_BUILD_TESTS=OFF && cmake --build build-r9700 --target strata",
- "binary": "bin/strata",
- "binary_sha256": "5c6259ab5a10ef23466b4374c6274a852ec5b00750c11c1062ad116792a05222",
+ "build": "cmake -S engine -B build-r9700-diskdelta -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF -DSTRATA_ENABLE_SYCL=OFF -DCMAKE_HIP_ARCHITECTURES=gfx1201 -DGPU_TARGETS=gfx1201 -DSTRATA_BUILD_TESTS=OFF && cmake --build build-r9700-diskdelta --target strata (HIPFLAGS=--rocm-path=/opt/rocm/core-10.1 --rocm-device-lib-path=/opt/rocm/core-10.1/lib/llvm/amdgcn/bitcode)",
+ "binary": "bin/strata-diskdelta",
+ "binary_sha256": "74d8a83420ad9dd29285cd3e358ad242c97f20bc4ed3d534f3672a545118c750",
  "local_patches": [
   "slot-pool (STRATA_SLOT_POOL)",
   "conversation-disk (+ checkpoint release at park, streamed read-back)",
   "STRATA_HC_Q8=2 alias",
-  "decode fusions STRATA_FZ_PAIR/ROUTE/NOPCIE"
+  "decode fusions STRATA_FZ_PAIR/ROUTE/NOPCIE",
+  "--conversation-disk-rewrite-tokens (keep a recent parked start instead of rewriting it)"
  ],
- "source_commit": "54714ca"
+ "source_commit": "e5670a11"
 }

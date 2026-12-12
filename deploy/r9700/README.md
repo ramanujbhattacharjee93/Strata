@@ -66,3 +66,14 @@ page cache fills the group to the cap and the engine credits back only inactive_
 while the host had ~13 GiB, refusing parks. Measured: two ~7.6K-token conversations alternating park in 128-150 ms (RAM)
 and come back in 36-38 ms (turn 0.4-1.1 s vs 3.3-3.7 s cold). The autostart drop-in's ExecStartPre now waits for the
 IQ3_S shard 1 (it named the deleted UD-IQ4_XS file and timed out the start once).
+
+2026-12-11: `--conversation-disk-rewrite-tokens 4096` (commit e5670a11, binary bin/strata-diskdelta; bin/strata is the
+previous build, kept for rollback). Before it, every switch rewrote the outgoing conversation to the SSD on the request's
+critical path: Dec 9-11, 1,113 disk parks wrote 688 GiB to the 970 EVO and blocked requests for 937 s (park wait p50 0.7 s,
+p90 1.6 s). Synthetic check on production (67K-token chat, switches to 11K-token chats and back): a switch whose parked
+copy is <= 4,096 tokens behind writes 0 GiB instead of 1.2 GiB, a new chat 1.0-1.1 s instead of 6.7 s cold; returns
+restored from RAM in 130-150 ms; cold 67K prompts 3,090 (first after start) and 3,343 tok/s.
+Rollback: restore backups/diskdelta-20261211T221120/strata-unsloth-ud-iq4_xs.json, restart strata-r9700.
+Restart safety: the same evening a fresh process could not create GPU queues (even a 256 B hipMemsetAsync hung,
+GPU 100% busy) while the old engine kept serving; amdgpu_gpu_recover did not clear it, a reboot did. Before stopping
+Strata, run a minimal HIP stream-create probe while it still serves.
