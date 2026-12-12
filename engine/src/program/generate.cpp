@@ -1140,8 +1140,8 @@ struct Options {
     std::string conversation_disk;
     int64_t conversation_disk_gib = 32;
     int64_t conversation_disk_min_tokens = 4096;
-    /// --conversation-disk-rewrite-tokens N (opt-in, 0 = off): a conversation whose parked file is a start of it at most N tokens
-    /// shorter is not written again - the file stays (most recently used) and a request that continues the conversation reads
+    /// --conversation-disk-rewrite-tokens N (opt-in, 0 = off): a conversation whose parked file restores all but at most N tokens
+    /// of it (its whole token list or one of its saved checkpoints, past the first user turn) is not written again - the file stays (most recently used) and a request that continues the conversation reads
     /// it back and then the missing tail.  The SSD write (seconds for a long conversation, on the request's critical path) and
     /// its wear are skipped for the price of re-reading at most N tokens if the conversation is ever read back from the disk.
     int64_t conversation_disk_rewrite_tokens = 0;
@@ -14730,24 +14730,40 @@ int main(int argc, char** argv) {
                 return;
             for (DiskParked& d : disk_parked)
                 if (d.cvec == cvec_cached && d.ids == live) { d.used = ++disk_clock; return; }   // already there
+            // --conversation-disk-rewrite-tokens: how much of this conversation a parked file can restore - its whole token
+            // list or, as for a thinking model whose next turn renders the last reply without its thinking, one of its saved
+            // checkpoints.  Only a match past the first user turn counts: the system prompt alone is every chat's start.
+            int64_t ident = -1;
+            for (size_t i = 0, seen = 0; i < live.size(); ++i)
+                if ((int64_t) live[i] == o.turn_token && ++seen == 3) { ident = (int64_t) i; break; }
+            auto restorable = [&](const DiskParked& d) -> size_t {
+                if (ident < 0 || d.cvec != cvec_cached) return 0;
+                auto pre = [&](const std::vector<int32_t>& x) -> size_t {
+                    return x.size() < live.size() && std::equal(x.begin(), x.end(), live.begin()) ? x.size() : 0;
+                };
+                size_t b = pre(d.ids);
+                for (const auto& c : d.checks) b = std::max(b, pre(c));
+                return (int64_t) b > ident ? b : 0;
+            };
             if (o.conversation_disk_rewrite_tokens > 0) {   // a recent enough start of it is there: keep that file
                 DiskParked* best = nullptr;
-                for (DiskParked& d : disk_parked)
-                    if (d.cvec == cvec_cached && d.ids.size() < live.size() &&
-                        (int64_t) (live.size() - d.ids.size()) <= o.conversation_disk_rewrite_tokens &&
-                        std::equal(d.ids.begin(), d.ids.end(), live.begin()) && (best == nullptr || d.ids.size() > best->ids.size()))
-                        best = &d;
+                size_t best_n = 0;
+                for (DiskParked& d : disk_parked) {
+                    const size_t b = restorable(d);
+                    if (b > best_n && (int64_t) (live.size() - b) <= o.conversation_disk_rewrite_tokens) { best = &d; best_n = b; }
+                }
                 if (best != nullptr) {
                     best->used = ++disk_clock;
-                    std::fprintf(stderr, "strata serve: conversation disk: kept the parked %zu-token start of this %zu-token "
-                                         "conversation (%zu tokens behind); not written again\n",
-                                 best->ids.size(), live.size(), live.size() - best->ids.size());
+                    std::fprintf(stderr, "strata serve: conversation disk: kept the parked file that restores %zu tokens of this "
+                                         "%zu-token conversation (%zu tokens behind); not written again\n",
+                                 best_n, live.size(), live.size() - best_n);
                     return;
                 }
             }
             for (size_t i = 0; i < disk_parked.size();) {   // the same conversation a turn back: superseded
                 const DiskParked& d = disk_parked[i];
-                if (d.cvec == cvec_cached && d.ids.size() < live.size() && std::equal(d.ids.begin(), d.ids.end(), live.begin()))
+                if ((d.cvec == cvec_cached && d.ids.size() < live.size() && std::equal(d.ids.begin(), d.ids.end(), live.begin())) ||
+                    (o.conversation_disk_rewrite_tokens > 0 && restorable(d) > 0))   // (an older park of this conversation)
                     disk_remove(i);
                 else
                     ++i;
