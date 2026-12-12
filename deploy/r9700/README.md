@@ -77,3 +77,13 @@ Rollback: restore backups/diskdelta-20261211T221120/strata-unsloth-ud-iq4_xs.jso
 Restart safety: the same evening a fresh process could not create GPU queues (even a 256 B hipMemsetAsync hung,
 GPU 100% busy) while the old engine kept serving; amdgpu_gpu_recover did not clear it, a reboot did. Before stopping
 Strata, run a minimal HIP stream-create probe while it still serves.
+
+2026-12-12: binary bin/strata-diskckpt (795394a7), `--conversation-disk-rewrite-tokens 16384` and
+`--conversation-disk-min-tokens 16384`. The first version matched only a parked file's whole token list, which a thinking
+model's next turn never extends (the last reply is rendered without its thinking): on Dec 11, 54 parks wrote 27 GiB with
+0 skips, 34 of them Hindsight one-shot calls of ~6.5K tokens that were never read back. Now the skip (and the superseded
+check) also uses the file's saved checkpoint, counted only past the first user turn. Synthetic check with thinking on
+(45K chat, 18K side chats sharing a system prompt): the 45K chat kept 3 times (0 GiB, 592-1,567 tokens behind), side
+chats written separately, returns restored from RAM in 104-112 ms; cold 45K 3,110 tok/s (first after start), 67K 3,305.
+Rollback: restore backups/diskckpt-20261212T115222/strata-unsloth-ud-iq4_xs.json (the previous bin/strata-diskdelta)
+or backups/diskdelta-20261211T221120/ (bin/strata), then restart strata-r9700.

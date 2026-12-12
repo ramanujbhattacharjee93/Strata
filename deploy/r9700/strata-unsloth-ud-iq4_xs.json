@@ -1,5 +1,5 @@
 {
- "exe": "/home/rambhatt/.local/opt/Strata-up/bin/strata-diskdelta",
+ "exe": "/home/rambhatt/.local/opt/Strata-up/bin/strata-diskckpt",
  "args": [
   "--pack",
   "/srv/LLM/Strata-data/packs/unsloth-ud-iq3_xxs",
@@ -45,7 +45,9 @@
   "--conversation-cache-min-free-mib",
   "2048",
   "--conversation-disk-rewrite-tokens",
-  "4096"
+  "16384",
+  "--conversation-disk-min-tokens",
+  "16384"
  ],
  "cwd": "/home/rambhatt/.local/opt/Strata-up",
  "tokenizer": "/srv/LLM/Strata-data/packs/unsloth-ud-iq3_xxs/tokenizer",
